@@ -47,7 +47,7 @@ async function prompt(c, text) {
   return sent;
 }
 
-async function api(endpoint, params = {}, { keyRequired = true, timeout = 25000 } = {}) {
+async function api(endpoint, params = {}, { keyRequired = true, timeout = 60000 } = {}) {
   if (keyRequired && !API_KEY) {
     throw new Error('CINESUBZ_API_KEY GitHub Secret එක configure කරලා නැහැ. GitHub → Settings → Secrets and variables → Actions වෙත යන්න.');
   }
@@ -57,7 +57,15 @@ async function api(endpoint, params = {}, { keyRequired = true, timeout = 25000 
   }
   const headers = { Accept: 'application/json', 'User-Agent': 'GOD-VOIP-MD-CineSubz2/1.1.0' };
   if (keyRequired) headers['x-api-key'] = API_KEY;
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeout), redirect: 'follow' });
+  let response;
+  try {
+    response = await fetch(url, { headers, signal: AbortSignal.timeout(timeout), redirect: 'follow' });
+  } catch (error) {
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timed? ?out|abort/i.test(error?.message || '')) {
+      throw new Error('CineSubz API timeout (' + Math.round(timeout / 1000) + 's) at ' + endpoint + '. API server එක ප්‍රමාදයි; ටිකකින් නැවත try කරන්න.');
+    }
+    throw error;
+  }
   const raw = await response.text();
   let body;
   try { body = JSON.parse(raw); } catch { throw new Error('CineSubz API valid JSON response එකක් ලබාදුන්නේ නැහැ (HTTP ' + response.status + ').'); }
@@ -233,7 +241,7 @@ async function search(c, query, filter = 'all', page = 1) {
   return prompt(c, searchMenu(query || (filter === 'movies' ? 'Movies' : filter === 'tvshows' ? 'TV Shows' : filter.slice(6)), movies, shows));
 }
 async function openDetails(c, item) {
-  const body = await api('/api/detail', { url: item.url, resolveDownloads: 'true' });
+  const body = await api('/api/detail', { url: item.url, resolveDownloads: 'true' }, { timeout: 90000 });
   const data = rootData(body);
   const objects = objectsDeep(data);
   const title = firstText(objects, ['title', 'name']) || item.title;
@@ -291,7 +299,7 @@ function qualityMenu(title, qualities) {
   return ['*╭━━〔 🎥 SELECT QUALITY 〕━━╮*', '', bold(title), '', numbered(qualities, item => bold(item.quality) + (item.size ? ' • 💾 ' + bold(item.size) : '')), '', '↪️ Reply with the quality number', '*✦ GOD VOIP MD*'].join('\n');
 }
 async function episodeQualities(c, episode, title) {
-  const body = await api('/api/episode', { url: episode.url });
+  const body = await api('/api/episode', { url: episode.url }, { timeout: 60000 });
   let qualities = qualityRecords(rootData(body));
   if (!qualities.length) {
     for (const endpoint of ['/api/qualities', '/api/player', '/api/player-resolveall', '/api/all-downloads']) {
@@ -349,7 +357,7 @@ async function prepareSeason(c, session, season) {
   const prepared = [];
   for (const episode of list) {
     try {
-      const body = await api('/api/episode', { url: episode.url });
+      const body = await api('/api/episode', { url: episode.url }, { timeout: 60000 });
       const qualities = qualityRecords(rootData(body));
       if (qualities.length) prepared.push({ episode, qualities });
     } catch (error) {
