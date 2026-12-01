@@ -500,7 +500,10 @@ async function choose(c, number) {
 }
 async function replySelection(c, value) {
   const session = getSession(c);
-  if (!session || !/^\d{1,3}$/.test(value)) return false;
+  if (!session) return false;
+  const button = value.match(/^cz2:(\d+):(\d{1,3})$/);
+  if (button && Number(button[1]) !== session.id) return false;
+  if (!button && !/^\d{1,3}$/.test(value)) return false;
 
   // Baileys/WhatsApp may omit quoted stanza metadata on self-chat replies,
   // and some message types wrap contextInfo differently. The active session
