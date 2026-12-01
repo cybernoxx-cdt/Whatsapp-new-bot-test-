@@ -167,7 +167,8 @@ async function search(c, query, filter = 'all') {
   setSession(c, { mode: 'search', items });
   const visibleMovies = items.filter(x => x.kind === 'movie'), visibleTvs = items.filter(x => x.kind === 'tv');
   const labels = items.map((item, i) => `${i + 1}. ${item.kind === 'tv' ? '📺' : '🎬'} ${item.title}`);
-  return promptWithButtons(c, formatSearch(data.query || query, visibleMovies, visibleTvs), labels, [], { image: 'https://file.dnuz.top/f2fuok.jpeg', buttonText: 'Select Title', sectionTitle: 'Search Results' });
+  const sections = [{ title: '🎬 MOVIES', rows: visibleMovies.map(item => ({ id: `cz:${getSession(c).flowId}:${items.indexOf(item) + 1}`, title: item.title, description: item.year ? String(item.year) : 'Movie' })) }, { title: '📺 TV SERIES', rows: visibleTvs.map(item => ({ id: `cz:${getSession(c).flowId}:${items.indexOf(item) + 1}`, title: item.title, description: 'TV Series' })) }];
+  return promptWithButtons(c, formatSearch(data.query || query, visibleMovies, visibleTvs), [], [], { image: 'https://file.dnuz.top/f2fuok.jpeg', buttonText: 'Select Title', sections });
 }
 
 function firstValue(objects, keys) {
