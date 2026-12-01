@@ -66,7 +66,7 @@ async function prompt(c, text) {
 async function promptWithButtons(c, text, labels = [], cards = [], options = {}) {
   const before = getSession(c), flowId = before?.flowId;
   const sections = Array.isArray(options.sections) ? options.sections.map(section => ({ title: clean(section.title, 40), rows: (section.rows || []).slice(0, 10).map(row => ({ id: row.id, title: clean(row.title, 24), description: clean(row.description || '', 72) })) })).filter(section => section.rows.length) : [];
-  const rows = labels.slice(0, 10).map((label, i) => { const value = String(label).replace(/^\\d+\\.\\s*/, ''), parts = value.split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(`${i + 1}. ${parts[0]}`, 24), description: clean(parts.slice(1).join(' — ') || value, 72) }; });
+  const rows = labels.slice(0, 10).map((label, i) => { const value = String(label).replace(/^\d+\.\s*/, ''), parts = value.split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(`${i + 1}. ${parts[0]}`, 24), description: clean(parts.slice(1).join(' — ') || value, 72) }; });
   const nativeFlow = sections.length ? [{ text: options.buttonText || 'Select Title', sections }] : rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
   const payload = { ...(options.image ? { image: { url: options.image }, caption: text } : { text }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}), ...(cards.length ? { cards: cards.slice(0, 10) } : {}) };
   let sent;
@@ -110,7 +110,7 @@ function sizeLabel(option) {
   return match ? match[0] : '';
 }
 function formatSearch(query, movies, tvs) {
-  return ['*╭━━〔 🎬 CINESUBZ SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), '📦 *Results:* ' + bold(movies.length + tvs.length), '', 'Choose a title from the native list below.', '⏳ Expires in 30 minutes', '*✦ GOD VOIP MD*'].join('\\n');
+  return ['*╭━━〔 🎬 CINESUBZ SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), '📦 *Results:* ' + bold(movies.length + tvs.length), '', 'Choose a title from the native list below.', '⏳ Expires in 30 minutes', '*✦ GOD VOIP MD*'].join('\n');
 }
 function pageUrlOf(value) {
   if (!value || typeof value !== 'object') return '';
@@ -250,7 +250,7 @@ function detailText(data, item, kind) {
   if (status) lines.push('📌 *Status:* ' + clean(status, 50));
   if (seasons || (kind === 'tv' && Array.isArray(data?.seasons))) lines.push('📚 *Seasons:* ' + clean(seasons || data.seasons.length, 20));
   const overviewText = clean(description, 900);
-  const noisyOverview = /online\\s*watch|direct\\s*download|telegram\\s*download|\\?\\s*(?:quality|season|episode)/i.test(overviewText);
+  const noisyOverview = /online\s*watch|direct\s*download|telegram\s*download|\\?\s*(?:quality|season|episode)/i.test(overviewText);
   if (overviewText && !noisyOverview) lines.push('', '📝 *Overview:*', overviewText.slice(0, 650));
   const language = firstValue(sources, ['language', 'audio_language', 'subtitle_language']);
   const network = firstValue(sources, ['network', 'channel']);
