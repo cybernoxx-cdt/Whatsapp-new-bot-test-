@@ -140,7 +140,7 @@ function searchRecords(data) {
   const movies = normaliseRecords(arraysByKeys(data, ['movies', 'movie_results', 'movieResults']), 'movie');
   const shows = normaliseRecords(arraysByKeys(data, ['tvshows', 'tv_shows', 'shows', 'series', 'tv_results']), 'tv');
   if (movies.length || shows.length) return { movies, shows };
-  const generic = arraysByKeys(data, ['results', 'items', 'data', 'list']);
+  const generic = Array.isArray(data) ? data : arraysByKeys(data, ['results', 'items', 'data', 'list']);
   const records = normaliseRecords(generic, 'movie');
   return {
     movies: records.filter(x => !/tv|series|show/i.test(String(x.type || x.category || ''))),
@@ -181,7 +181,7 @@ function directUrlFrom(data) {
   return '';
 }
 function qualityRecords(data) {
-  const list = arraysByKeys(data, ['qualities', 'downloads', 'download_options', 'downloadOptions', 'options', 'links', 'servers', 'players', 'files']);
+  const list = Array.isArray(data) ? data : arraysByKeys(data, ['qualities', 'downloads', 'download_options', 'downloadOptions', 'options', 'links', 'servers', 'players', 'files']);
   const seen = new Set();
   return list.map(item => {
     if (typeof item === 'string') return { quality: item, url: safeHttp(item) };
@@ -270,15 +270,19 @@ async function openDetails(c, item) {
     setSession(c, { mode: 'tv', title, choices });
     return prompt(c, menu.join('\n'));
   }
-  const qualities = qualityRecords(data);
+  let qualities = qualityRecords(data);
   if (!qualities.length) {
-    const fallback = await api('/api/all-downloads', { url: item.url });
-    const fallbackQualities = qualityRecords(rootData(fallback));
-    if (fallbackQualities.length) {
-      setSession(c, { mode: 'qualities', title, sourceUrl: item.url, qualities: fallbackQualities });
-      return prompt(c, qualityMenu(title, fallbackQualities));
+    for (const endpoint of ['/api/qualities', '/api/all-downloads', '/api/player', '/api/player-resolveall']) {
+      try {
+        const fallback = await api(endpoint, { url: item.url });
+        qualities = qualityRecords(rootData(fallback));
+        if (!qualities.length && Array.isArray(rootData(fallback))) qualities = qualityRecords(rootData(fallback));
+        if (qualities.length) break;
+      } catch (error) {
+        console.error('[CINESUBZ2 QUALITY DISCOVERY]', endpoint, clean(error.message, 140));
+      }
     }
-    return say(c, '*❌ මේ movie එකට download qualities හමු වුණේ නැහැ.*');
+    if (!qualities.length) return say(c, '*❌ මේ movie එකට download qualities හමු වුණේ නැහැ.*');
   }
   setSession(c, { mode: 'qualities', title, sourceUrl: item.url, qualities });
   return prompt(c, qualityMenu(title, qualities));
@@ -290,8 +294,15 @@ async function episodeQualities(c, episode, title) {
   const body = await api('/api/episode', { url: episode.url });
   let qualities = qualityRecords(rootData(body));
   if (!qualities.length) {
-    const fallback = await api('/api/qualities', { url: episode.url });
-    qualities = qualityRecords(rootData(fallback));
+    for (const endpoint of ['/api/qualities', '/api/player', '/api/player-resolveall', '/api/all-downloads']) {
+      try {
+        const fallback = await api(endpoint, { url: episode.url });
+        qualities = qualityRecords(rootData(fallback));
+        if (qualities.length) break;
+      } catch (error) {
+        console.error('[CINESUBZ2 EPISODE QUALITY]', endpoint, clean(error.message, 140));
+      }
+    }
   }
   if (!qualities.length) return say(c, '*❌ Episode එකට qualities නැහැ.*');
   setSession(c, { mode: 'qualities', title: title + ' — S' + (episode.seasonNumber || '') + 'E' + episode.number, sourceUrl: episode.url, qualities });
