@@ -63,27 +63,14 @@ async function prompt(c, text) {
   return sent;
 }
 
-async function promptWithButtons(c, text, labels, cards = []) {
-  const before = getSession(c);
-  const flowId = before?.flowId;
-  const nativeFlow = (labels || []).slice(0, 20).map((label, i) => ({
-    text: clean(label, 40),
-    id: `cz:${flowId}:${i + 1}`
-  }));
-  const payload = {
-    text,
-    footer: '✦ GOD VOIP MD',
-    ...(nativeFlow.length ? { nativeFlow } : {}),
-    ...(cards.length ? { cards: cards.slice(0, 10) } : {})
-  };
-  const sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
-  const current = getSession(c);
-  if (current && current.flowId === flowId) {
-    // Update the existing session object without rotating its flow ID;
-    // the button IDs sent above must continue matching this active flow.
-    current.promptId = sent?.key?.id || null;
-    current.busy = false;
-  }
+async function promptWithButtons(c, text, labels = [], cards = [], options = {}) {
+  const before = getSession(c), flowId = before?.flowId;
+  const rows = labels.slice(0, 10).map((label, i) => { const value = String(label).replace(/^\\d+\\.\\s*/, ''), parts = value.split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(`${i + 1}. ${parts[0]}`, 24), description: clean(parts.slice(1).join(' — ') || value, 72) }; });
+  const nativeFlow = rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
+  const payload = { ...(options.image ? { image: { url: options.image }, caption: text } : { text }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}), ...(cards.length ? { cards: cards.slice(0, 10) } : {}) };
+  let sent;
+  try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); } catch (error) { if (!options.image) throw error; sent = await c.sock.sendMessage(c.jid, { text, footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
+  const current = getSession(c); if (current && current.flowId === flowId) { current.promptId = sent?.key?.id || null; current.busy = false; }
   return sent;
 }
 async function api(endpoint, params = {}) {
@@ -174,24 +161,13 @@ function makeTvMenu(data) {
 async function search(c, query, filter = 'all') {
   if (!query) return say(c, '*Usage: .cz Movie or TV Series Name*');
   const data = await api('search', { q: query, filter });
-  const movies = (data.movies || []).filter(x => validPage(x.url)).slice(0, 10);
-  const tvs = (data.tvshows || []).filter(x => validPage(x.url)).slice(0, 10);
-  const items = [...movies.map(x => ({ ...x, kind: 'movie' })), ...tvs.map(x => ({ ...x, kind: 'tv' }))];
+  const movies = (data.movies || []).filter(x => validPage(x.url)), tvs = (data.tvshows || []).filter(x => validPage(x.url));
+  const items = [...movies.map(x => ({ ...x, kind: 'movie' })), ...tvs.map(x => ({ ...x, kind: 'tv' }))].slice(0, 10);
   if (!items.length) return say(c, '*😕 No results found. Try another title.*');
   setSession(c, { mode: 'search', items });
+  const visibleMovies = items.filter(x => x.kind === 'movie'), visibleTvs = items.filter(x => x.kind === 'tv');
   const labels = items.map((item, i) => `${i + 1}. ${item.kind === 'tv' ? '📺' : '🎬'} ${item.title}`);
-  const cards = items.slice(0, 10).flatMap((item, i) => {
-    const poster = imageFrom([item]);
-    if (!poster) return [];
-    return [{
-      image: { url: poster },
-      title: clean(item.title, 80),
-      caption: item.kind === 'tv' ? '📺 TV Series' : '🎬 Movie',
-      nativeFlow: [{ text: 'Open', id: `cz:${getSession(c)?.flowId}:${i + 1}` }]
-    }];
-  });
-  // Carousel cards must always have a real image/video/product media header; poster-less entries stay in the text/button list.
-  return promptWithButtons(c, formatSearch(data.query || query, movies, tvs), labels, cards.filter(card => card.image?.url && validImage(card.image.url)));
+  return promptWithButtons(c, formatSearch(data.query || query, visibleMovies, visibleTvs), labels, [], { image: 'https://file.dnuz.top/f2fuok.jpeg', buttonText: 'Select Title', sectionTitle: 'Search Results' });
 }
 
 function firstValue(objects, keys) {
@@ -281,63 +257,37 @@ function detailText(data, item, kind) {
 }
 async function sendInfoCard(c, data, item, kind, extra = '', buttonLabels = []) {
   const sources = [data, data?.details, data?.movie, data?.tvshow, data?.series, item];
-  const caption = detailText(data, item, kind) + (extra ? '\n\n' + extra : '');
-  const imageUrl = imageFrom(sources) || await pagePoster(item?.url);
-  let sent;
-  if (imageUrl) {
-    try {
-      sent = await c.sock.sendMessage(c.jid, { image: { url: imageUrl }, caption, ...(buttonLabels.length ? { footer: '✦ GOD VOIP MD', nativeFlow: buttonLabels.slice(0, 10).map((label, i) => ({ text: clean(label, 40), id: `cz:${getSession(c)?.flowId}:${i + 1}` })) } : {}) }, { quoted: c.m });
-    } catch (error) {
-      console.error('[CINESUBZ POSTER]', error?.message || error);
-    }
-  }
-  if (!sent) sent = await c.sock.sendMessage(c.jid, { text: caption + (imageUrl ? '' : '\n\n🖼️ *Poster image is not available from the source.*'), ...(buttonLabels.length ? { footer: '✦ GOD VOIP MD', nativeFlow: buttonLabels.slice(0, 10).map((label, i) => ({ text: clean(label, 40), id: `cz:${getSession(c)?.flowId}:${i + 1}` })) } : {}) }, { quoted: c.m });
-  const current = getSession(c);
-  if (current && sent?.key?.id) {
-    current.promptId = sent.key.id;
-    current.busy = false;
-  }
+  const caption = detailText(data, item, kind) + (extra ? '\\n\\n' + extra : '');
+  const imageUrl = imageFrom(sources) || await pagePoster(item?.url), flowId = getSession(c)?.flowId;
+  const rows = buttonLabels.slice(0, 10).map((label, i) => { const parts = String(label).split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(parts[0], 24), description: clean(parts.slice(1).join(' — ') || label, 72) }; });
+  const nativeFlow = rows.length ? [{ text: 'Select Quality', sections: [{ title: 'Download Options', rows }] }] : [];
+  const payload = { ...(imageUrl ? { image: { url: imageUrl }, caption } : { text: caption + '\\n\\n🖼️ *Poster image is not available from the source.*' }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) };
+  let sent; try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); } catch (error) { console.error('[CINESUBZ POSTER]', error?.message || error); sent = await c.sock.sendMessage(c.jid, { text: caption, footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
+  const current = getSession(c); if (current && sent?.key?.id) { current.promptId = sent.key.id; current.busy = false; }
   return !!sent;
 }
 
 async function openMovie(c, item) {
   const data = await api('info', { url: item.url });
-  const rawLinks = [
-    data?.downloadLinks, data?.download_links, data?.dl_links,
-    data?.qualities, data?.options, data?.links
-  ].find(value => Array.isArray(value) && value.length) || [];
-  const links = rawLinks
-    .map(option => typeof option === 'string' ? option : ({ ...option, link: optionPageUrl(option) }))
-    .filter(option => !!optionPageUrl(option));
-  setSession(c, { mode: 'movie', title: data.title || item.title, links });
+  const rawLinks = [data?.downloadLinks, data?.download_links, data?.dl_links, data?.qualities, data?.options, data?.links].find(value => Array.isArray(value) && value.length) || [];
+  const links = rawLinks.map(option => typeof option === 'string' ? option : ({ ...option, link: optionPageUrl(option) })).filter(option => !!optionPageUrl(option));
+  setSession(c, { mode: 'movie', title: data.title || item.title, links, detailData: data, detailItem: item });
   if (links.length) {
-    const qualityText = ['*⬇️ SELECT DOWNLOAD QUALITY*', numbered(links.slice(0, 10), option => '🎥 ' + bold(qualityLabel(option)) + (sizeLabel(option) ? ' • 💾 ' + bold(sizeLabel(option)) : '')), '', '↪️ Reply to this details message with a quality number'].join('\n');
-    return sendInfoCard(c, data, item, 'movie', qualityText, links.slice(0, 10).map(option => `🎥 ${qualityLabel(option)}`));
+    const qualityText = '*⬇️ SELECT DOWNLOAD QUALITY*\\nChoose a resolution from the list below.';
+    const labels = [...links.slice(0, 9).map(option => `🎥 ${qualityLabel(option)} — ${sizeLabel(option) || 'File size unavailable'}`), 'ℹ️ Movie Details Card'];
+    return sendInfoCard(c, data, item, 'movie', qualityText, labels);
   }
-  await sendInfoCard(c, data, item, 'movie');
-  return say(c, '*❌ No download qualities found for this movie.*');
+  await sendInfoCard(c, data, item, 'movie'); return say(c, '*❌ No download qualities found for this movie.*');
 }
 async function openTv(c, item) {
-  const [tvResult, infoResult] = await Promise.allSettled([
-    api('tv', { url: item.url }),
-    api('info', { url: item.url })
-  ]);
+  const [tvResult, infoResult] = await Promise.allSettled([api('tv', { url: item.url }), api('info', { url: item.url })]);
   if (tvResult.status !== 'fulfilled') throw tvResult.reason;
-  const data = tvResult.value || {};
-  const info = infoResult.status === 'fulfilled' ? infoResult.value || {} : {};
-  const merged = { ...info, ...data, title: data.title || info.title || item.title };
-  const menu = makeTvMenu(merged);
-  if (!menu.choices.length) {
-    await sendInfoCard(c, merged, item, 'tv');
-    return say(c, '*❌ No valid seasons or episodes found.*');
-  }
+  const data = tvResult.value || {}, info = infoResult.status === 'fulfilled' ? infoResult.value || {} : {};
+  const merged = { ...info, ...data, title: data.title || info.title || item.title }, menu = makeTvMenu(merged);
+  if (!menu.choices.length) { await sendInfoCard(c, merged, item, 'tv'); return say(c, '*❌ No valid seasons or episodes found.*'); }
   setSession(c, { mode: 'tv', seasons: menu.seasons, choices: menu.choices, title: merged.title });
   await sendInfoCard(c, merged, item, 'tv');
-  return promptWithButtons(c, menu.text, menu.choices.slice(0, 20).map(choice =>
-    choice.type === 'bulk'
-      ? `📦 Season ${menu.seasons[choice.seasonIndex].season_no} — All`
-      : `🎞️ Episode ${choice.episode.episode_no ?? '—'}`
-  ));
+  return promptWithButtons(c, menu.text, menu.choices.slice(0, 10).map(choice => choice.type === 'bulk' ? `📦 Season ${menu.seasons[choice.seasonIndex].season_no} — All Episodes` : `🎞️ Episode ${choice.episode.episode_no ?? '—'} — ${choice.episode.title || 'Select episode'}`), [], { buttonText: 'Select Episode', sectionTitle: 'Seasons & Episodes' });
 }
 function optionPageUrl(option) {
   if (typeof option === 'string') return validPage(option) ? option : '';
@@ -370,10 +320,8 @@ async function openEpisode(c, episode, title) {
   const result = await getEpisodeOptions(episode);
   if (!result.options.length) return say(c, '*❌ No download qualities found for this episode.*');
   setSession(c, { mode: 'episode_quality', title: title || result.data.title || episode.title || 'Episode', episode, options: result.options });
-  const lines = ['*╭━━〔 🎞️ SELECT EPISODE QUALITY 〕━━╮*', '', bold(result.data.title || episode.title || 'Episode'), ''];
-  lines.push(numbered(result.options.slice(0, 10), option => '🎥 ' + bold(qualityLabel(option)) + (sizeLabel(option) ? ' • 💾 ' + bold(sizeLabel(option)) : '')));
-  lines.push('', '↪️ Tap a quality button or reply with a number', '*✦ GOD VOIP MD*');
-  return promptWithButtons(c, lines.join('\n'), result.options.slice(0, 10).map(option => `🎥 ${qualityLabel(option)}`));
+  const lines = ['*╭━━〔 🎞️ SELECT EPISODE QUALITY 〕━━╮*', '', bold(result.data.title || episode.title || 'Episode'), '', 'Choose a resolution from the list below.', '*✦ GOD VOIP MD*'];
+  return promptWithButtons(c, lines.join('\\n'), result.options.slice(0, 10).map(option => `🎥 ${qualityLabel(option)} — ${sizeLabel(option) || 'File size unavailable'}`), [], { buttonText: 'Select Quality', sectionTitle: 'Download Options' });
 }
 async function resolveDirect(option, type = 'episode') {
   const pageUrl = optionPageUrl(option);
@@ -540,6 +488,7 @@ async function choose(c, number) {
     }
     return true;
   }
+  if (session.mode === 'movie' && number === 10) { await sendInfoCard(c, session.detailData || {}, session.detailItem || { title: session.title }, 'movie'); return true; }
   if (session.mode === 'episode_quality' || session.mode === 'movie') {
     const option = session.options?.[number - 1] || session.links?.[number - 1];
     if (!option) { await say(c, '*❌ Invalid quality number.*'); return true; }
