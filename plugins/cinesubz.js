@@ -112,7 +112,7 @@ function formatSearch(query, movies, tvs) {
   const lines = ['*╭━━〔 🎬 CINESUBZ SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), '📦 *Results:* ' + bold(movies.length + tvs.length), ''];
   if (movies.length) lines.push('*🎬 MOVIES*', ...movies.map((x, i) => '*' + (i + 1) + '.* ' + bold(x.title)), '');
   if (tvs.length) lines.push('*📺 TV SERIES*', ...tvs.map((x, i) => '*' + (movies.length + i + 1) + '.* ' + bold(x.title)), '');
-  lines.push('*━━━━━━━━━━━━━━━━━━━━*', '↪️ Tap a poster/button or reply with a number', '⏳ Expires in 30 minutes', '*✦ GOD VOIP MD*');
+  lines.push('*━━━━━━━━━━━━━━━━━━━━*', '↪️ Tap *Select Title* or reply with a number', '⏳ Expires in 30 minutes', '*✦ GOD VOIP MD*');
   return lines.join('\n');
 }
 function pageUrlOf(value) {
