@@ -1,6 +1,6 @@
 import { sendMenuMedia } from '../lib/menu-media.js';
 
-// Original GOD VOIP MD command menu (no interactive buttons).
+// GOD VOIP MD command menu grouped by plugin category.
 export default {
     name: 'menu',
     aliases: ['help', 'commands'],
@@ -10,10 +10,28 @@ export default {
     async run({ config, prefix, state, sock, jid, m }) {
         const plugins = (state.plugins || [])
             .filter(plugin => !plugin.hidden && plugin.name !== 'menu' && plugin.name !== 'cinesubz2');
-        const commands = plugins
-            .map(plugin => plugin.name)
-            .sort((a, b) => a.localeCompare(b))
-            .map(name => '▫️ `' + prefix + name + '`');
+        const groups = new Map();
+        for (const plugin of plugins) {
+            const category = String(plugin.category || 'general').toLowerCase();
+            if (!groups.has(category)) groups.set(category, []);
+            groups.get(category).push(plugin.name);
+        }
+        const categoryLabels = {
+            menu: '🧩 Interactive & Menu',
+            download: '📥 Download',
+            tools: '🛠️ Tools',
+            fun: '🎭 Fun',
+            group: '👥 Group',
+            owner: '👑 Owner',
+            general: '🔌 General'
+        };
+        const commands = [...groups.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([category, names]) => {
+                const heading = categoryLabels[category] || ('🔹 ' + category.toUpperCase());
+                return '*' + heading + '*\\n' + names.sort((a, b) => a.localeCompare(b))
+                    .map(name => '▫️ `' + prefix + name + '`').join('\\n');
+            }).join('\\n\\n');
 
         const caption = [
             '📋 *' + config.botName + ' — Menu*',
@@ -28,8 +46,7 @@ export default {
             '▫️ `' + prefix + 'cz` — CineSubz (Classic)',
             '▫️ `' + prefix + 'cz2` — CineSubz 2 (New API)',
             '',
-            '*🔌 Plugins*',
-            commands.join('\n'),
+            commands,
             '',
             '> ✦ ' + config.botName,
         ].join('\n');
