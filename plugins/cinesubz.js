@@ -65,7 +65,7 @@ async function prompt(c, text) {
 
 async function promptWithButtons(c, text, labels = [], cards = [], options = {}) {
   const before = getSession(c), flowId = before?.flowId;
-  const rows = labels.slice(0, 10).map((label, i) => { const value = String(label).replace(/^\\d+\\.\\s*/, ''), parts = value.split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(`${i + 1}. ${parts[0]}`, 24), description: clean(parts.slice(1).join(' — ') || value, 72) }; });
+  const rows = labels.slice(0, 10).map((label, i) => { const value = String(label).replace(/^\d+\.\s*/, ''), parts = value.split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(`${i + 1}. ${parts[0]}`, 24), description: clean(parts.slice(1).join(' — ') || value, 72) }; });
   const nativeFlow = rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
   const payload = { ...(options.image ? { image: { url: options.image }, caption: text } : { text }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}), ...(cards.length ? { cards: cards.slice(0, 10) } : {}) };
   let sent;
@@ -271,7 +271,7 @@ async function openMovie(c, item) {
   const data = await api('info', { url: item.url });
   const rawLinks = [data?.downloadLinks, data?.download_links, data?.dl_links, data?.qualities, data?.options, data?.links].find(value => Array.isArray(value) && value.length) || [];
   const links = rawLinks.map(option => typeof option === 'string' ? option : ({ ...option, link: optionPageUrl(option) })).filter(option => !!optionPageUrl(option));
-  setSession(c, { mode: 'movie', title: data.title || item.title, links, detailData: data, detailItem: item });
+  setSession(c, { mode: 'movie', title: data.title || item.title, links, detailData: data, detailItem: item, detailRowIndex: Math.min(links.length, 9) + 1 });
   if (links.length) {
     const qualityText = '*⬇️ SELECT DOWNLOAD QUALITY*\nChoose a resolution from the list below.';
     const labels = [...links.slice(0, 9).map(option => `🎥 ${qualityLabel(option)} — ${sizeLabel(option) || 'File size unavailable'}`), 'ℹ️ Movie Details Card'];
@@ -488,7 +488,7 @@ async function choose(c, number) {
     }
     return true;
   }
-  if (session.mode === 'movie' && number === 10) { await sendInfoCard(c, session.detailData || {}, session.detailItem || { title: session.title }, 'movie'); return true; }
+  if (session.mode === 'movie' && number === (session.detailRowIndex || 10)) { await sendInfoCard(c, session.detailData || {}, session.detailItem || { title: session.title }, 'movie'); return true; }
   if (session.mode === 'episode_quality' || session.mode === 'movie') {
     const option = session.options?.[number - 1] || session.links?.[number - 1];
     if (!option) { await say(c, '*❌ Invalid quality number.*'); return true; }
