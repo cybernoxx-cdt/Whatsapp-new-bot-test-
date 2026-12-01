@@ -17,6 +17,9 @@ const clean = (value, max = 180) => String(value ?? '')
   .replace(/\s+/g, ' ').trim().slice(0, max);
 const bold = value => '*' + clean(value, 300) + '*';
 const say = (c, text) => c.reply(text);
+async function react(c, emoji) {
+  try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
+}
 const sessionKey = c => getPluginSessionKey(c);
 
 function getSession(c) {
@@ -253,11 +256,40 @@ async function openDetails(c, item) {
   if (year) lines.push('📅 *Year:* ' + clean(year, 40));
   if (rating) lines.push('⭐ *Rating:* ' + clean(rating, 30));
   if (overview) lines.push('', '📝 ' + clean(overview, 600));
+
+  if (item.kind !== 'tv') {
+    let qualities = qualityRecords(data);
+    if (!qualities.length) {
+      for (const endpoint of ['/api/qualities', '/api/all-downloads', '/api/player', '/api/player-resolveall']) {
+        try {
+          const fallback = await api(endpoint, { url: item.url });
+          qualities = qualityRecords(rootData(fallback));
+          if (qualities.length) break;
+        } catch (error) {
+          console.error('[CINESUBZ2 QUALITY DISCOVERY]', endpoint, clean(error.message, 140));
+        }
+      }
+    }
+    if (qualities.length) {
+      setSession(c, { mode: 'qualities', title, sourceUrl: item.url, qualities });
+      lines.push('', '*⬇️ SELECT DOWNLOAD QUALITY*',
+        numbered(qualities, q => bold(q.quality) + (q.size ? ' • 💾 ' + bold(q.size) : '')),
+        '', '↪️ Reply to this details message with a quality number');
+    } else {
+      lines.push('', '❌ Download qualities are not available.');
+    }
+  }
   lines.push('', '✦ *GOD VOIP MD*');
+  let sent;
   if (poster && safeHttp(poster)) {
-    try { await c.sock.sendMessage(c.jid, { image: { url: safeHttp(poster) }, caption: lines.join('\n') }, { quoted: c.m }); }
-    catch { await say(c, lines.join('\n')); }
-  } else await say(c, lines.join('\n'));
+    try { sent = await c.sock.sendMessage(c.jid, { image: { url: safeHttp(poster) }, caption: lines.join('\n') }, { quoted: c.m }); }
+    catch { sent = await say(c, lines.join('\n')); }
+  } else sent = await say(c, lines.join('\n'));
+  const current = getSession(c);
+  if (current && sent?.key?.id && current.mode === 'qualities') {
+    current.promptId = sent.key.id;
+    current.busy = false;
+  }
 
   if (item.kind === 'tv') {
     const seasons = seasonRecords(data);
@@ -278,22 +310,9 @@ async function openDetails(c, item) {
     setSession(c, { mode: 'tv', title, choices });
     return prompt(c, menu.join('\n'));
   }
-  let qualities = qualityRecords(data);
-  if (!qualities.length) {
-    for (const endpoint of ['/api/qualities', '/api/all-downloads', '/api/player', '/api/player-resolveall']) {
-      try {
-        const fallback = await api(endpoint, { url: item.url });
-        qualities = qualityRecords(rootData(fallback));
-        if (!qualities.length && Array.isArray(rootData(fallback))) qualities = qualityRecords(rootData(fallback));
-        if (qualities.length) break;
-      } catch (error) {
-        console.error('[CINESUBZ2 QUALITY DISCOVERY]', endpoint, clean(error.message, 140));
-      }
-    }
-    if (!qualities.length) return say(c, '*❌ මේ movie එකට download qualities හමු වුණේ නැහැ.*');
-  }
-  setSession(c, { mode: 'qualities', title, sourceUrl: item.url, qualities });
-  return prompt(c, qualityMenu(title, qualities));
+  const active = getSession(c);
+  if (!active || active.mode !== 'qualities') return say(c, '*❌ මේ movie එකට download qualities හමු වුණේ නැහැ.*');
+  return true;
 }
 function qualityMenu(title, qualities) {
   return ['*╭━━〔 🎥 SELECT QUALITY 〕━━╮*', '', bold(title), '', numbered(qualities, item => bold(item.quality) + (item.size ? ' • 💾 ' + bold(item.size) : '')), '', '↪️ Reply with the quality number', '*✦ GOD VOIP MD*'].join('\n');
@@ -348,7 +367,7 @@ async function sendSelected(c, session, selected) {
   const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) +
     (media.size ? '\n💾 *Size:* ' + clean(media.size, 50) : '') + '\n✦ *GOD VOIP MD*';
   await c.sock.sendMessage(c.jid, { document: { url: media.url }, mimetype: 'video/mp4', fileName, caption }, { quoted: c.m });
-  await say(c, '*✅ MP4 sent successfully.*');
+  await react(c, '⬆️');
 }
 async function prepareSeason(c, session, season) {
   const list = season.episodes;
@@ -411,12 +430,14 @@ async function choose(c, number) {
   if (session.mode === 'qualities') {
     const selected = session.qualities[number - 1];
     if (!selected) return say(c, '*❌ Invalid quality number.*'), true;
+    await react(c, '⬇️');
     await sendSelected(c, session, selected);
     return true;
   }
   if (session.mode === 'bulk') {
     const selected = session.qualities[number - 1];
     if (!selected) return say(c, '*❌ Invalid quality number.*'), true;
+    await react(c, '⬇️');
     await deliverSeason(c, session, selected);
     return true;
   }
