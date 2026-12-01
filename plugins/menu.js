@@ -8,8 +8,9 @@ export default {
     ownerOnly: false,
 
     async run({ config, prefix, state, sock, jid, m }) {
-        const commands = (state.plugins || [])
-            .filter(plugin => !plugin.hidden && plugin.name !== 'menu')
+        const plugins = (state.plugins || [])
+            .filter(plugin => !plugin.hidden && plugin.name !== 'menu' && plugin.name !== 'cinesubz2');
+        const commands = plugins
             .map(plugin => plugin.name)
             .sort((a, b) => a.localeCompare(b))
             .map(name => '▫️ `' + prefix + name + '`');
@@ -22,6 +23,10 @@ export default {
             '▫️ `' + prefix + 'call off` — disable auto call',
             '▫️ `' + prefix + 'call` — check status',
             '▫️ `' + prefix + 'call-menu` — call menu',
+            '',
+            '*🎬 CineSubz*',
+            '▫️ `' + prefix + 'cz` — CineSubz (Classic)',
+            '▫️ `' + prefix + 'cz2` — CineSubz 2 (New API)',
             '',
             '*🔌 Plugins*',
             commands.join('\n'),
