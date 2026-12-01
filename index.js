@@ -1643,7 +1643,7 @@ async function start() {
         printQRInTerminal: false,
         getMessage: async (key) => getCachedMessage(key?.id)?.message,
         browser: ['Ubuntu', 'Chrome', '20.0.04'],
-        performanceMode: 'high',
+        performanceMode: 'balanced',
         syncFullHistory: false,
         auth: {
             creds: state.creds,
