@@ -291,7 +291,7 @@ async function sendInfoCard(c, data, item, kind, extra = '', buttonLabels = []) 
       console.error('[CINESUBZ POSTER]', error?.message || error);
     }
   }
-  if (!sent) sent = await say(c, caption + (imageUrl ? '' : '\n\n🖼️ *Poster image is not available from the source.*'));
+  if (!sent) sent = await c.sock.sendMessage(c.jid, { text: caption + (imageUrl ? '' : '\n\n🖼️ *Poster image is not available from the source.*'), ...(buttonLabels.length ? { footer: '✦ GOD VOIP MD', nativeFlow: buttonLabels.slice(0, 10).map((label, i) => ({ text: clean(label, 40), id: `cz:${getSession(c)?.flowId}:${i + 1}` })) } : {}) }, { quoted: c.m });
   const current = getSession(c);
   if (current && sent?.key?.id) {
     current.promptId = sent.key.id;
