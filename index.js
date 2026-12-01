@@ -968,8 +968,17 @@ function queueVoipDial(voip, number, file, kind) {
         // both the outgoing video and its audio track inside the VoIP engine.
         // Do not attach a second coordinator video feeder here.
         if (kind === 'video') {
-            return voip.call(number, file, config.voip.callResolution || '480p');
+            // Use the documented playlist overload for video calls. It forces
+            // the v0.1.6 media-item pipeline (video + embedded audio) and lets
+            // the library end the call when the MP4 item has actually finished.
+            return voip.call(
+                number,
+                [file],
+                config.voip.callResolution || '480p',
+                { loop: false, autoEndCall: true, autoDowngrade: false }
+            );
         }
+        // Keep the already-working .acall path unchanged.
         return voip.call(number, file);
     });
     dialStartQueue = task.then(() => undefined, () => undefined);
