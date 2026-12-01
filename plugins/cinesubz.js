@@ -257,11 +257,11 @@ function detailText(data, item, kind) {
 }
 async function sendInfoCard(c, data, item, kind, extra = '', buttonLabels = []) {
   const sources = [data, data?.details, data?.movie, data?.tvshow, data?.series, item];
-  const caption = detailText(data, item, kind) + (extra ? '\\n\\n' + extra : '');
+  const caption = detailText(data, item, kind) + (extra ? '\n\n' + extra : '');
   const imageUrl = imageFrom(sources) || await pagePoster(item?.url), flowId = getSession(c)?.flowId;
   const rows = buttonLabels.slice(0, 10).map((label, i) => { const parts = String(label).split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(parts[0], 24), description: clean(parts.slice(1).join(' — ') || label, 72) }; });
   const nativeFlow = rows.length ? [{ text: 'Select Quality', sections: [{ title: 'Download Options', rows }] }] : [];
-  const payload = { ...(imageUrl ? { image: { url: imageUrl }, caption } : { text: caption + '\\n\\n🖼️ *Poster image is not available from the source.*' }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) };
+  const payload = { ...(imageUrl ? { image: { url: imageUrl }, caption } : { text: caption + '\n\n🖼️ *Poster image is not available from the source.*' }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) };
   let sent; try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); } catch (error) { console.error('[CINESUBZ POSTER]', error?.message || error); sent = await c.sock.sendMessage(c.jid, { text: caption, footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
   const current = getSession(c); if (current && sent?.key?.id) { current.promptId = sent.key.id; current.busy = false; }
   return !!sent;
@@ -273,7 +273,7 @@ async function openMovie(c, item) {
   const links = rawLinks.map(option => typeof option === 'string' ? option : ({ ...option, link: optionPageUrl(option) })).filter(option => !!optionPageUrl(option));
   setSession(c, { mode: 'movie', title: data.title || item.title, links, detailData: data, detailItem: item });
   if (links.length) {
-    const qualityText = '*⬇️ SELECT DOWNLOAD QUALITY*\\nChoose a resolution from the list below.';
+    const qualityText = '*⬇️ SELECT DOWNLOAD QUALITY*\nChoose a resolution from the list below.';
     const labels = [...links.slice(0, 9).map(option => `🎥 ${qualityLabel(option)} — ${sizeLabel(option) || 'File size unavailable'}`), 'ℹ️ Movie Details Card'];
     return sendInfoCard(c, data, item, 'movie', qualityText, labels);
   }
@@ -321,7 +321,7 @@ async function openEpisode(c, episode, title) {
   if (!result.options.length) return say(c, '*❌ No download qualities found for this episode.*');
   setSession(c, { mode: 'episode_quality', title: title || result.data.title || episode.title || 'Episode', episode, options: result.options });
   const lines = ['*╭━━〔 🎞️ SELECT EPISODE QUALITY 〕━━╮*', '', bold(result.data.title || episode.title || 'Episode'), '', 'Choose a resolution from the list below.', '*✦ GOD VOIP MD*'];
-  return promptWithButtons(c, lines.join('\\n'), result.options.slice(0, 10).map(option => `🎥 ${qualityLabel(option)} — ${sizeLabel(option) || 'File size unavailable'}`), [], { buttonText: 'Select Quality', sectionTitle: 'Download Options' });
+  return promptWithButtons(c, lines.join('\n'), result.options.slice(0, 10).map(option => `🎥 ${qualityLabel(option)} — ${sizeLabel(option) || 'File size unavailable'}`), [], { buttonText: 'Select Quality', sectionTitle: 'Download Options' });
 }
 async function resolveDirect(option, type = 'episode') {
   const pageUrl = optionPageUrl(option);
