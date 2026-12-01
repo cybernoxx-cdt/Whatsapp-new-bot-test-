@@ -27,8 +27,9 @@ function getMedia(message) {
   if (inner.documentMessage) {
     const node = inner.documentMessage;
     const mime = String(node.mimetype || '').toLowerCase();
-    if (mime.startsWith('image/')) return { type: 'image', node };
-    if (mime.startsWith('video/')) return { type: 'video', node };
+    // Documents use WhatsApp's document media key/type even when their MIME is image/* or video/*.
+    if (mime.startsWith('image/')) return { type: 'image', downloadType: 'document', node };
+    if (mime.startsWith('video/')) return { type: 'video', downloadType: 'document', node };
     return { type: 'document', node };
   }
   return null;
@@ -71,7 +72,7 @@ export default {
     if (!title) return reply('❌ Status title එක command එකත් එක්කම දෙන්න. Example: .upstatus My Status Title');
     try {
       await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
-      const buffer = await download(media.node, media.type);
+      const buffer = await download(media.node, media.downloadType || media.type);
       const mime = String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4'));
       const payload = media.type === 'image' ? { image: buffer, mimetype: mime, caption: title } : { video: buffer, mimetype: mime, caption: title, gifPlayback: false };
       const viewers = getViewers(sock);
