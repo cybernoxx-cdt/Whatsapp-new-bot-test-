@@ -279,7 +279,9 @@ async function search(c, query, filter = 'all', page = 1) {
   setSession(c, { mode: 'results', items });
   const labels = items.map((item, index) => (index + 1) + '. ' + (item.kind === 'tv' ? '📺 ' : '🎬 ') + item.title);
   const visibleMovies = items.filter(item => item.kind === 'movie'), visibleShows = items.filter(item => item.kind === 'tv');
-  return promptWithButtons(c, searchMenu(query || (filter === 'movies' ? 'Movies' : filter === 'tvshows' ? 'TV Shows' : filter.slice(6)), visibleMovies, visibleShows), labels, [], { image: 'https://file.dnuz.top/f2fuok.jpeg', buttonText: 'Select Title', sectionTitle: 'Search Results' });
+  const current = getSession(c);
+  const sections = [{ title: '🎬 MOVIES', rows: visibleMovies.map(item => ({ id: 'cz2:' + current.id + ':' + (items.indexOf(item) + 1), title: item.title, description: item.year ? String(item.year) : 'Movie' })) }, { title: '📺 TV SERIES', rows: visibleShows.map(item => ({ id: 'cz2:' + current.id + ':' + (items.indexOf(item) + 1), title: item.title, description: 'TV Series' })) }];
+  return promptWithButtons(c, searchMenu(query || (filter === 'movies' ? 'Movies' : filter === 'tvshows' ? 'TV Shows' : filter.slice(6)), visibleMovies, visibleShows), [], [], { image: 'https://file.dnuz.top/f2fuok.jpeg', buttonText: 'Select Title', sections });
 }
 async function openDetails(c, item) {
   const body = await api('/api/detail', { url: item.url, resolveDownloads: 'true' }, { timeout: 90000 });
@@ -293,7 +295,19 @@ async function openDetails(c, item) {
   const lines = ['*╭━━〔 🎬 CINESUBZ 2 DETAILS 〕━━╮*', '', bold(title)];
   if (year) lines.push('📅 *Year:* ' + clean(year, 40));
   if (rating) lines.push('⭐ *Rating:* ' + clean(rating, 30));
-  if (overview) lines.push('', '📝 ' + clean(overview, 600));
+  const overviewText = clean(overview, 900);
+  const noisyOverview = /online\\s*watch|direct\\s*download|telegram\\s*download|\\?\\s*(?:quality|season|episode)/i.test(overviewText);
+  if (overviewText && !noisyOverview) lines.push('', '📝 *Overview:*', overviewText.slice(0, 600));
+  const language = firstText(objects, ['language', 'audio_language', 'subtitle_language']);
+  const duration = firstText(objects, ['duration', 'runtime', 'episode_runtime']);
+  const status = firstText(objects, ['status', 'series_status']);
+  const genres = firstText(objects, ['genres', 'genre', 'category']);
+  const seasonCount = firstText(objects, ['total_seasons', 'season_count', 'number_of_seasons']);
+  if (duration) lines.push('⏱️ *Duration:* ' + clean(duration, 50));
+  if (language) lines.push('🌐 *Language:* ' + clean(language, 60));
+  if (genres) lines.push('🎭 *Genre:* ' + clean(Array.isArray(genres) ? genres.join(', ') : genres, 100));
+  if (status) lines.push('📌 *Status:* ' + clean(status, 50));
+  if (item.kind === 'tv' && seasonCount) lines.push('📚 *Seasons:* ' + clean(seasonCount, 20));
   let qualities = [];
   if (item.kind !== 'tv') {
     qualities = qualityRecords(data);
