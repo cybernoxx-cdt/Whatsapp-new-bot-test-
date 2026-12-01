@@ -306,7 +306,7 @@ async function openDetails(c, item) {
     if (qualities.length) {
       qualities = qualities.slice(0, 9);
       lines.push('', '*⬇️ SELECT DOWNLOAD QUALITY*', 'Choose a resolution from the list below.');
-      setSession(c, { mode: 'qualities', title, sourceUrl: item.url, qualities, detailText: lines.join('\\n'), detailPoster: poster });
+      setSession(c, { mode: 'qualities', title, sourceUrl: item.url, qualities, detailText: lines.join('\n'), detailPoster: poster });
     } else lines.push('', '❌ Download qualities are not available.');
   }
   lines.push('', '✦ *GOD VOIP MD*');
@@ -316,8 +316,8 @@ async function openDetails(c, item) {
     : [];
   const nativeFlow = rows.length ? [{ text: 'Select Quality', sections: [{ title: 'Download Options', rows }] }] : [];
   let sent;
-  try { sent = await c.sock.sendMessage(c.jid, { image: { url: poster }, caption: lines.join('\\n'), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
-  catch (error) { sent = await c.sock.sendMessage(c.jid, { text: lines.join('\\n'), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
+  try { sent = await c.sock.sendMessage(c.jid, { image: { url: poster }, caption: lines.join('\n'), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
+  catch (error) { sent = await c.sock.sendMessage(c.jid, { text: lines.join('\n'), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
   const current = getSession(c);
   if (current && sent?.key?.id) sessions.set(sessionKey(c), { ...current, promptId: sent.key.id, at: Date.now() });
   if (item.kind === 'tv') {
@@ -333,12 +333,12 @@ async function openDetails(c, item) {
     }
     menu.push('Select a season or episode below.', '*✦ GOD VOIP MD*');
     setSession(c, { mode: 'tv', title, choices });
-    return promptWithButtons(c, menu.join('\\n'), choices.slice(0, 10).map(choice => choice.type === 'season' ? '📦 Season ' + choice.season.number + ' — All Episodes' : '🎞️ Episode ' + choice.episode.number + ' — ' + choice.episode.title), [], { buttonText: 'Select Episode', sectionTitle: 'Seasons & Episodes' });
+    return promptWithButtons(c, menu.join('\n'), choices.slice(0, 10).map(choice => choice.type === 'season' ? '📦 Season ' + choice.season.number + ' — All Episodes' : '🎞️ Episode ' + choice.episode.number + ' — ' + choice.episode.title), [], { buttonText: 'Select Episode', sectionTitle: 'Seasons & Episodes' });
   }
   return true;
 }
 function qualityMenu(title, qualities) {
-  return ['*╭━━〔 🎥 SELECT QUALITY 〕━━╮*', '', bold(title), '', 'Choose a resolution from the list below.', '*✦ GOD VOIP MD*'].join('\\n');
+  return ['*╭━━〔 🎥 SELECT QUALITY 〕━━╮*', '', bold(title), '', 'Choose a resolution from the list below.', '*✦ GOD VOIP MD*'].join('\n');
 }
 async function episodeQualities(c, episode, title) {
   const body = await api('/api/episode', { url: episode.url }, { timeout: 60000 });
@@ -448,7 +448,7 @@ async function choose(c, number) {
     return true;
   }
   if (session.mode === 'qualities' && number === 10) {
-    const caption = (session.detailText || ('*🎬 ' + bold(session.title) + '*')) + '\\n\\n✦ *GOD VOIP MD*';
+    const caption = (session.detailText || ('*🎬 ' + bold(session.title) + '*')) + '\n\n✦ *GOD VOIP MD*';
     await c.sock.sendMessage(c.jid, { image: { url: session.detailPoster || '${banner}' }, caption }, { quoted: c.m });
     return true;
   }
