@@ -190,7 +190,8 @@ async function search(c, query, filter = 'all') {
       nativeFlow: [{ text: 'Open', id: `cz:${getSession(c)?.flowId}:${i + 1}` }]
     }];
   });
-  return promptWithButtons(c, formatSearch(data.query || query, movies, tvs), labels, cards);
+  // Carousel cards must always have a real image/video/product media header; poster-less entries stay in the text/button list.
+  return promptWithButtons(c, formatSearch(data.query || query, movies, tvs), labels, cards.filter(card => card.image?.url && validImage(card.image.url)));
 }
 
 function firstValue(objects, keys) {
@@ -278,14 +279,14 @@ function detailText(data, item, kind) {
   lines.push('', '*✦ GOD VOIP MD*');
   return lines.join('\n');
 }
-async function sendInfoCard(c, data, item, kind, extra = '') {
+async function sendInfoCard(c, data, item, kind, extra = '', buttonLabels = []) {
   const sources = [data, data?.details, data?.movie, data?.tvshow, data?.series, item];
   const caption = detailText(data, item, kind) + (extra ? '\n\n' + extra : '');
   const imageUrl = imageFrom(sources) || await pagePoster(item?.url);
   let sent;
   if (imageUrl) {
     try {
-      sent = await c.sock.sendMessage(c.jid, { image: { url: imageUrl }, caption }, { quoted: c.m });
+      sent = await c.sock.sendMessage(c.jid, { image: { url: imageUrl }, caption, ...(buttonLabels.length ? { footer: '✦ GOD VOIP MD', nativeFlow: buttonLabels.slice(0, 10).map((label, i) => ({ text: clean(label, 40), id: `cz:${getSession(c)?.flowId}:${i + 1}` })) } : {}) }, { quoted: c.m });
     } catch (error) {
       console.error('[CINESUBZ POSTER]', error?.message || error);
     }
@@ -311,7 +312,7 @@ async function openMovie(c, item) {
   setSession(c, { mode: 'movie', title: data.title || item.title, links });
   if (links.length) {
     const qualityText = ['*⬇️ SELECT DOWNLOAD QUALITY*', numbered(links.slice(0, 10), option => '🎥 ' + bold(qualityLabel(option)) + (sizeLabel(option) ? ' • 💾 ' + bold(sizeLabel(option)) : '')), '', '↪️ Reply to this details message with a quality number'].join('\n');
-    return sendInfoCard(c, data, item, 'movie', qualityText);
+    return sendInfoCard(c, data, item, 'movie', qualityText, links.slice(0, 10).map(option => `🎥 ${qualityLabel(option)}`));
   }
   await sendInfoCard(c, data, item, 'movie');
   return say(c, '*❌ No download qualities found for this movie.*');
