@@ -65,8 +65,9 @@ async function prompt(c, text) {
 
 async function promptWithButtons(c, text, labels = [], cards = [], options = {}) {
   const before = getSession(c), flowId = before?.flowId;
-  const rows = labels.slice(0, 10).map((label, i) => { const value = String(label).replace(/^\d+\.\s*/, ''), parts = value.split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(`${i + 1}. ${parts[0]}`, 24), description: clean(parts.slice(1).join(' — ') || value, 72) }; });
-  const nativeFlow = rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
+  const sections = Array.isArray(options.sections) ? options.sections.map(section => ({ title: clean(section.title, 40), rows: (section.rows || []).slice(0, 10).map(row => ({ id: row.id, title: clean(row.title, 24), description: clean(row.description || '', 72) })) })).filter(section => section.rows.length) : [];
+  const rows = labels.slice(0, 10).map((label, i) => { const value = String(label).replace(/^\\d+\\.\\s*/, ''), parts = value.split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(`${i + 1}. ${parts[0]}`, 24), description: clean(parts.slice(1).join(' — ') || value, 72) }; });
+  const nativeFlow = sections.length ? [{ text: options.buttonText || 'Select Title', sections }] : rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
   const payload = { ...(options.image ? { image: { url: options.image }, caption: text } : { text }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}), ...(cards.length ? { cards: cards.slice(0, 10) } : {}) };
   let sent;
   try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); } catch (error) { if (!options.image) throw error; sent = await c.sock.sendMessage(c.jid, { text, footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
@@ -109,11 +110,7 @@ function sizeLabel(option) {
   return match ? match[0] : '';
 }
 function formatSearch(query, movies, tvs) {
-  const lines = ['*╭━━〔 🎬 CINESUBZ SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), '📦 *Results:* ' + bold(movies.length + tvs.length), ''];
-  if (movies.length) lines.push('*🎬 MOVIES*', ...movies.map((x, i) => '*' + (i + 1) + '.* ' + bold(x.title)), '');
-  if (tvs.length) lines.push('*📺 TV SERIES*', ...tvs.map((x, i) => '*' + (movies.length + i + 1) + '.* ' + bold(x.title)), '');
-  lines.push('*━━━━━━━━━━━━━━━━━━━━*', '↪️ Tap *Select Title* or reply with a number', '⏳ Expires in 30 minutes', '*✦ GOD VOIP MD*');
-  return lines.join('\n');
+  return ['*╭━━〔 🎬 CINESUBZ SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), '📦 *Results:* ' + bold(movies.length + tvs.length), '', 'Choose a title from the native list below.', '⏳ Expires in 30 minutes', '*✦ GOD VOIP MD*'].join('\\n');
 }
 function pageUrlOf(value) {
   if (!value || typeof value !== 'object') return '';
