@@ -119,6 +119,7 @@ async function toCallMp4(src, out, hasAudio) {
         '-map', '0:v:0',
         '-vf', 'scale=480:-2:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=24',
         '-c:v', 'libx264', '-profile:v', 'baseline', '-level', '3.0', '-pix_fmt', 'yuv420p',
+        '-tag:v', 'avc1',
         '-preset', 'veryfast', '-b:v', '500k', '-maxrate', '600k', '-bufsize', '1200k', '-g', '48',
     ];
     if (hasAudio) args.push('-map', '0:a:0', '-c:a', 'aac', '-b:a', '64k', '-ar', '48000', '-ac', '1');
@@ -207,6 +208,8 @@ async function doPrepare(source, { wantVideo = false, maxSeconds = 900 } = {}) {
         await toCallMp4(raw, outFile, info.hasAudio);
         const ogg = await extractOgg(outFile, id);
         const out = await probe(outFile);
+        if (!out.hasVideo) throw new Error('FFmpeg output MP4 has no decodable video stream.');
+        if (!fs.statSync(outFile).size) throw new Error('FFmpeg output MP4 is empty.');
         return { file: outFile, kind: 'video', duration: out.duration || info.duration, ogg };
     }
 
