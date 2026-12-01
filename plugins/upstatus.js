@@ -77,22 +77,17 @@ export default {
       const payload = media.type === 'image'
         ? { image: buffer, mimetype: mime, ...caption }
         : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
-      let viewers = getViewers(sock);
-      // The status API requires an explicit audience list. If the socket has
-      // no synced contacts, fall back to the authenticated account JID so the
-      // request always carries a valid JID instead of an undefined/empty option.
+      const viewers = getViewers(sock);
       if (!viewers.length) {
-        const ownJid = String(sock.user?.id || '').replace(/:\\d+(?=@)/, '');
-        if (ownJid.endsWith('@s.whatsapp.net')) viewers = [ownJid];
+        throw new Error('WhatsApp contact list has not synced yet. Wait for contact sync after reconnecting, then try again.');
       }
-      if (!viewers.length) throw new Error('WhatsApp contacts/audience list is not available yet. Sync contacts or try after reconnecting.');
-      // Use the documented Baileys broadcast sendMessage API directly.
-      // Some @dnuzi/baileys builds expose sendStatus but reject its options
-      // wrapper; sendMessage supports statusJidList in message options.
-      await sock.sendMessage('status@broadcast', payload, {
-        broadcast: true,
-        statusJidList: viewers,
-      });
+
+      // @dnuzi/baileys documents sendStatus() for status stories.
+      // Do not fall back to a fabricated self-JID or a normal chat send.
+      const sent = await sock.sendStatus(payload, { statusJidList: viewers });
+      if (!sent?.key?.id) {
+        throw new Error('WhatsApp did not return a status message ID; upload cannot be confirmed.');
+      }
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
       return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n✦ Original media quality preserved where WhatsApp allows.');
     } catch (error) {
