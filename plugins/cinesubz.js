@@ -62,6 +62,27 @@ async function prompt(c, text) {
   }
   return sent;
 }
+
+async function promptWithButtons(c, text, labels, cards = []) {
+  const before = getSession(c);
+  const flowId = before?.flowId;
+  const nativeFlow = (labels || []).slice(0, 20).map((label, i) => ({
+    text: clean(label, 40),
+    id: `cz:${flowId}:${i + 1}`
+  }));
+  const payload = {
+    text,
+    footer: '✦ GOD VOIP MD',
+    ...(nativeFlow.length ? { nativeFlow } : {}),
+    ...(cards.length ? { cards: cards.slice(0, 10) } : {})
+  };
+  const sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
+  const current = getSession(c);
+  if (current && current.flowId === flowId) {
+    setSession(c, { ...current, promptId: sent?.key?.id || null, busy: false });
+  }
+  return sent;
+}
 async function api(endpoint, params = {}) {
   if (!KEY) throw new Error('MOCHI_API_KEY secret එක hosting environment secrets වල configure කරන්න.');
   const url = new URL(BASE + '/' + endpoint);
@@ -155,7 +176,18 @@ async function search(c, query, filter = 'all') {
   const items = [...movies.map(x => ({ ...x, kind: 'movie' })), ...tvs.map(x => ({ ...x, kind: 'tv' }))];
   if (!items.length) return say(c, '*😕 No results found. Try another title.*');
   setSession(c, { mode: 'search', items });
-  return prompt(c, formatSearch(data.query || query, movies, tvs));
+  const labels = items.map((item, i) => `${i + 1}. ${item.kind === 'tv' ? '📺' : '🎬'} ${item.title}`);
+  const cards = items.slice(0, 10).flatMap((item, i) => {
+    const poster = imageFrom([item]);
+    if (!poster) return [];
+    return [{
+      image: { url: poster },
+      title: clean(item.title, 80),
+      caption: item.kind === 'tv' ? '📺 TV Series' : '🎬 Movie',
+      nativeFlow: [{ text: 'Open', id: `cz:${getSession(c)?.flowId}:${i + 1}` }]
+    }];
+  });
+  return promptWithButtons(c, formatSearch(data.query || query, movies, tvs), labels, cards);
 }
 
 function firstValue(objects, keys) {
@@ -271,8 +303,8 @@ async function openMovie(c, item) {
   setSession(c, { mode: 'movie', title: data.title || item.title, links });
   await sendInfoCard(c, data, item, 'movie');
   if (links.length) {
-    const lines = ['*⬇️ MOVIE DOWNLOAD QUALITIES*', numbered(links.slice(0, 10), qualityLabel), '', '↪️ Reply with a quality number'];
-    return prompt(c, lines.join('\n'));
+    const lines = ['*⬇️ MOVIE DOWNLOAD QUALITIES*', numbered(links.slice(0, 10), qualityLabel), '', '↪️ Tap a button or reply with a quality number'];
+    return promptWithButtons(c, lines.join('\n'), links.slice(0, 10).map(option => `⬇️ ${qualityLabel(option)}`));
   }
   return say(c, '*❌ No download qualities found for this movie.*');
 }
@@ -292,7 +324,11 @@ async function openTv(c, item) {
   }
   setSession(c, { mode: 'tv', seasons: menu.seasons, choices: menu.choices, title: merged.title });
   await sendInfoCard(c, merged, item, 'tv');
-  return prompt(c, menu.text);
+  return promptWithButtons(c, menu.text, menu.choices.slice(0, 20).map(choice =>
+    choice.type === 'bulk'
+      ? `📦 Season ${menu.seasons[choice.seasonIndex].season_no} — All`
+      : `🎞️ Episode ${choice.episode.episode_no ?? '—'}`
+  ));
 }
 function optionPageUrl(option) {
   if (typeof option === 'string') return validPage(option) ? option : '';
@@ -327,8 +363,8 @@ async function openEpisode(c, episode, title) {
   setSession(c, { mode: 'episode_quality', title: title || result.data.title || episode.title || 'Episode', episode, options: result.options });
   const lines = ['*╭━━〔 🎞️ SELECT EPISODE QUALITY 〕━━╮*', '', bold(result.data.title || episode.title || 'Episode'), ''];
   lines.push(numbered(result.options.slice(0, 10), option => '🎥 ' + bold(qualityLabel(option)) + (sizeLabel(option) ? ' • 💾 ' + bold(sizeLabel(option)) : '')));
-  lines.push('', '↪️ Reply with a number to download this episode', '*✦ GOD VOIP MD*');
-  return prompt(c, lines.join('\n'));
+  lines.push('', '↪️ Tap a quality button or reply with a number', '*✦ GOD VOIP MD*');
+  return promptWithButtons(c, lines.join('\n'), result.options.slice(0, 10).map(option => `🎥 ${qualityLabel(option)}`));
 }
 async function resolveDirect(option, type = 'episode') {
   const pageUrl = optionPageUrl(option);
@@ -429,8 +465,8 @@ async function prepareSeason(c, session, seasonIndex) {
   setSession(c, { mode: 'bulk_quality', title: session.title, season, episodeData: ready, failedEpisodes: episodeData.length - ready.length, qualities });
   const lines = ['*╭━━〔 📦 SEASON QUALITY MENU 〕━━╮*', '', bold(session.title), '📺 *Season:* ' + bold(season.season_no), '🎞️ *Episodes ready:* ' + bold(ready.length + '/' + season.episodes.length), '', '*Choose quality for all episodes:*'];
   lines.push(numbered(qualities, q => '🎥 ' + bold(q.label)));
-  lines.push('', '↪️ Reply directly to THIS quality menu with a number', '⚠️ Files will be sent one by one', '✦ *GOD VOIP MD*');
-  return prompt(c, lines.join('\n'));
+  lines.push('', '↪️ Tap a quality button or reply directly to THIS menu', '⚠️ Files will be sent one by one', '✦ *GOD VOIP MD*');
+  return promptWithButtons(c, lines.join('\n'), qualities.map(q => `🎥 ${q.label}`));
 }
 function selectEpisodeOption(item, quality) {
   // Exact quality only: no automatic downgrade to a lower resolution/source.
@@ -539,14 +575,22 @@ async function plainReply(c, text) {
     return false;
   }
 
-  // Accept only a reply to the exact active menu message. This prevents a
-  // stale number from a previous movie/series flow selecting the wrong item.
-  if (!/^\d{1,3}$/.test(value) || !state || !state.promptId || repliedTo !== state.promptId) return false;
+  // Native-flow button IDs carry the active flow ID. Numeric replies still
+  // require the exact current menu message, preventing stale selections.
+  const buttonMatch = value.match(/^cz:(\d+):(\d{1,3})$/);
+  let selectedNumber = 0;
+  if (buttonMatch) {
+    if (!state || Number(buttonMatch[1]) !== state.flowId) return false;
+    selectedNumber = Number(buttonMatch[2]);
+  } else {
+    if (!/^\d{1,3}$/.test(value) || !state || !state.promptId || repliedTo !== state.promptId) return false;
+    selectedNumber = Number(value);
+  }
   if (state.busy) return true;
 
   setSession(c, { ...state, busy: true });
   try {
-    return await choose(c, Number(value));
+    return await choose(c, selectedNumber);
   } catch (error) {
     console.error('[CINESUBZ REPLY]', error?.stack || error);
     await react(c, '⚠️');
