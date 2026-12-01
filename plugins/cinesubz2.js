@@ -242,11 +242,12 @@ function posterFrom(item) {
 }
 async function promptWithButtons(c, text, labels = [], cards = [], options = {}) {
   const session = getSession(c), id = session?.id;
+  const sections = Array.isArray(options.sections) ? options.sections.map(section => ({ title: clean(section.title, 40), rows: (section.rows || []).slice(0, 10).map(row => ({ id: row.id, title: clean(row.title, 24), description: clean(row.description || '', 72) })) })).filter(section => section.rows.length) : [];
   const rows = labels.slice(0, 10).map((label, index) => {
-    const value = String(label).replace(/^\d+\.\s*/, ''), parts = value.split(' — ');
+    const value = String(label).replace(/^\\d+\\.\\s*/, ''), parts = value.split(' — ');
     return { id: 'cz2:' + id + ':' + (index + 1), title: clean((index + 1) + '. ' + parts[0], 24), description: clean(parts.slice(1).join(' — ') || value, 72) };
   });
-  const nativeFlow = rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
+  const nativeFlow = sections.length ? [{ text: options.buttonText || 'Select Title', sections }] : rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
   const payload = { ...(options.image ? { image: { url: options.image }, caption: text } : { text }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}), ...(cards.length ? { cards: cards.slice(0, 10) } : {}) };
   let sent;
   try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); }
@@ -255,19 +256,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   return sent;
 }
 function searchMenu(query, movies, shows) {
-  const lines = ['*╭━━〔 🎬 CINESUBZ 2 SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), ''];
-  if (movies.length) {
-    lines.push('*🎬 MOVIES*');
-    movies.forEach((item, index) => lines.push('*' + (index + 1) + '.* ' + bold(item.title)));
-    lines.push('');
-  }
-  if (shows.length) {
-    lines.push('*📺 TV SERIES*');
-    shows.forEach((item, index) => lines.push('*' + (movies.length + index + 1) + '.* ' + bold(item.title)));
-    lines.push('');
-  }
-  lines.push('━━━━━━━━━━━━━━━━━━━━', '↪️ Tap Select Title or reply with a number', '⏳ Menu expires in 30 minutes', '*✦ GOD VOIP MD*');
-  return lines.join('\n');
+  return ['*╭━━〔 🎬 CINESUBZ 2 SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), '📦 *Results:* ' + bold(movies.length + shows.length), '', 'Choose a title from the native list below.', '⏳ Expires in 30 minutes', '*✦ GOD VOIP MD*'].join('\\n');
 }
 async function search(c, query, filter = 'all', page = 1) {
   if (!query && filter === 'all') return say(c, 'Usage: *.cz2 movie name*');
@@ -337,17 +326,10 @@ async function openDetails(c, item) {
   if (item.kind === 'tv') {
     const seasons = seasonRecords(data);
     if (!seasons.length) return say(c, '*❌ මේ series එකේ seasons/episodes API response එකේ නැහැ.*');
-    const choices = [], menu = ['*📺 SEASONS & EPISODES*', ''];
-    for (const season of seasons) {
-      menu.push('*━━ SEASON ' + clean(season.number, 8) + ' ━━*');
-      choices.push({ type: 'season', season });
-      menu.push('*' + choices.length + '.* 📦 Season ' + clean(season.number, 8) + ' — All episodes');
-      for (const episode of season.episodes) { choices.push({ type: 'episode', episode, season }); menu.push('*' + choices.length + '.* 🎞️ Episode ' + clean(episode.number, 8) + ' — ' + bold(episode.title)); }
-      menu.push('');
-    }
-    menu.push('Select a season or episode below.', '*✦ GOD VOIP MD*');
-    setSession(c, { mode: 'tv', title, choices });
-    return promptWithButtons(c, menu.join('\n'), choices.slice(0, 10).map(choice => choice.type === 'season' ? '📦 Season ' + choice.season.number + ' — All Episodes' : '🎞️ Episode ' + choice.episode.number + ' — ' + choice.episode.title), [], { buttonText: 'Select Episode', sectionTitle: 'Seasons & Episodes' });
+    setSession(c, { mode: 'tv', title, seasons, choices: seasons });
+    const currentTv = getSession(c);
+    const rows = seasons.slice(0, 10).map((season, index) => ({ id: 'cz2:' + currentTv.id + ':' + (index + 1), title: 'Season ' + clean(season.number, 8), description: season.episodes.length + ' Episodes' }));
+    return promptWithButtons(c, '*📺 ' + bold(title) + '*\\n\\nChoose a season to view its episodes.', [], [], { buttonText: 'Select Season', sections: [{ title: '📺 SEASONS', rows }] });
   }
   return true;
 }
@@ -455,9 +437,19 @@ async function choose(c, number) {
     return true;
   }
   if (session.mode === 'tv') {
+    const season = session.seasons[number - 1];
+    if (!season) return say(c, '*❌ Invalid season number.*'), true;
+    const choices = [{ type: 'bulk', season }, ...season.episodes.map(episode => ({ type: 'episode', episode, season }))];
+    setSession(c, { mode: 'tv_episodes', title: session.title, season, choices });
+    const currentEpisodes = getSession(c);
+    const rows = [{ id: 'cz2:' + currentEpisodes.id + ':1', title: '📦 All Episodes', description: 'Download complete season' },
+      ...season.episodes.slice(0, 9).map((episode, index) => ({ id: 'cz2:' + currentEpisodes.id + ':' + (index + 2), title: 'Episode ' + clean(episode.number, 8), description: clean(episode.title || 'Select episode', 70) }))];
+    return promptWithButtons(c, '*📺 ' + bold(session.title) + ' — Season ' + clean(season.number, 8) + '*\\n\\nChoose all episodes or one episode.', [], [], { buttonText: 'Select Episode', sections: [{ title: '🎞️ EPISODES', rows }] });
+  }
+  if (session.mode === 'tv_episodes') {
     const choice = session.choices[number - 1];
-    if (!choice) return say(c, '*❌ Invalid menu number.*'), true;
-    if (choice.type === 'season') await prepareSeason(c, session, choice.season);
+    if (!choice) return say(c, '*❌ Invalid episode number.*'), true;
+    if (choice.type === 'bulk') await prepareSeason(c, session, choice.season);
     else await episodeQualities(c, { ...choice.episode, seasonNumber: choice.season.number }, session.title);
     return true;
   }
