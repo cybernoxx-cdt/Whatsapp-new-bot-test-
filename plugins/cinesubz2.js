@@ -244,7 +244,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   const session = getSession(c), id = session?.id;
   const sections = Array.isArray(options.sections) ? options.sections.map(section => ({ title: clean(section.title, 40), rows: (section.rows || []).slice(0, 10).map(row => ({ id: row.id, title: clean(row.title, 24), description: clean(row.description || '', 72) })) })).filter(section => section.rows.length) : [];
   const rows = labels.slice(0, 10).map((label, index) => {
-    const value = String(label).replace(/^\\d+\\.\\s*/, ''), parts = value.split(' — ');
+    const value = String(label).replace(/^\d+\.\s*/, ''), parts = value.split(' — ');
     return { id: 'cz2:' + id + ':' + (index + 1), title: clean((index + 1) + '. ' + parts[0], 24), description: clean(parts.slice(1).join(' — ') || value, 72) };
   });
   const nativeFlow = sections.length ? [{ text: options.buttonText || 'Select Title', sections }] : rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
@@ -256,7 +256,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   return sent;
 }
 function searchMenu(query, movies, shows) {
-  return ['*╭━━〔 🎬 CINESUBZ 2 SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), '📦 *Results:* ' + bold(movies.length + shows.length), '', 'Choose a title from the native list below.', '⏳ Expires in 30 minutes', '*✦ GOD VOIP MD*'].join('\\n');
+  return ['*╭━━〔 🎬 CINESUBZ 2 SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), '📦 *Results:* ' + bold(movies.length + shows.length), '', 'Choose a title from the native list below.', '⏳ Expires in 30 minutes', '*✦ GOD VOIP MD*'].join('\n');
 }
 async function search(c, query, filter = 'all', page = 1) {
   if (!query && filter === 'all') return say(c, 'Usage: *.cz2 movie name*');
@@ -285,7 +285,7 @@ async function openDetails(c, item) {
   if (year) lines.push('📅 *Year:* ' + clean(year, 40));
   if (rating) lines.push('⭐ *Rating:* ' + clean(rating, 30));
   const overviewText = clean(overview, 900);
-  const noisyOverview = /online\\s*watch|direct\\s*download|telegram\\s*download|\\?\\s*(?:quality|season|episode)/i.test(overviewText);
+  const noisyOverview = /online\s*watch|direct\s*download|telegram\s*download|\\?\s*(?:quality|season|episode)/i.test(overviewText);
   if (overviewText && !noisyOverview) lines.push('', '📝 *Overview:*', overviewText.slice(0, 600));
   const language = firstText(objects, ['language', 'audio_language', 'subtitle_language']);
   const duration = firstText(objects, ['duration', 'runtime', 'episode_runtime']);
@@ -329,7 +329,7 @@ async function openDetails(c, item) {
     setSession(c, { mode: 'tv', title, seasons, choices: seasons });
     const currentTv = getSession(c);
     const rows = seasons.slice(0, 10).map((season, index) => ({ id: 'cz2:' + currentTv.id + ':' + (index + 1), title: 'Season ' + clean(season.number, 8), description: season.episodes.length + ' Episodes' }));
-    return promptWithButtons(c, '*📺 ' + bold(title) + '*\\n\\nChoose a season to view its episodes.', [], [], { buttonText: 'Select Season', sections: [{ title: '📺 SEASONS', rows }] });
+    return promptWithButtons(c, '*📺 ' + bold(title) + '*\n\nChoose a season to view its episodes.', [], [], { buttonText: 'Select Season', sections: [{ title: '📺 SEASONS', rows }] });
   }
   return true;
 }
@@ -443,7 +443,7 @@ async function showEpisodePage(c, session, page = 0) {
     : choice.type === 'next'
       ? { id: 'cz2:' + current.id + ':' + (index + 1), title: '➡️ More Episodes', description: 'Continue to next episode list' }
       : { id: 'cz2:' + current.id + ':' + (index + 1), title: 'Episode ' + clean(choice.episode.number, 8), description: clean(choice.episode.title || 'Select episode', 70) });
-  return promptWithButtons(c, '*📺 ' + bold(session.title) + ' — Season ' + clean(session.season.number, 8) + '*\\n\\nChoose an episode or download the complete season.', [], [], { buttonText: 'Select Episode', sections: [{ title: '🎞️ EPISODES ' + (page + 1), rows }] });
+  return promptWithButtons(c, '*📺 ' + bold(session.title) + ' — Season ' + clean(session.season.number, 8) + '*\n\nChoose an episode or download the complete season.', [], [], { buttonText: 'Select Episode', sections: [{ title: '🎞️ EPISODES ' + (page + 1), rows }] });
 }
 async function choose(c, number) {
   const session = getSession(c);
