@@ -79,7 +79,10 @@ async function promptWithButtons(c, text, labels, cards = []) {
   const sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
   const current = getSession(c);
   if (current && current.flowId === flowId) {
-    setSession(c, { ...current, promptId: sent?.key?.id || null, busy: false });
+    // Update the existing session object without rotating its flow ID;
+    // the button IDs sent above must continue matching this active flow.
+    current.promptId = sent?.key?.id || null;
+    current.busy = false;
   }
   return sent;
 }
