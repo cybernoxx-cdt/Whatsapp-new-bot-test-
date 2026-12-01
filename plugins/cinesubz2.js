@@ -61,13 +61,17 @@ async function api(endpoint, params = {}, { keyRequired = true, timeout = 60000 
   const headers = { Accept: 'application/json', 'User-Agent': 'GOD-VOIP-MD-CineSubz2/1.1.0' };
   if (keyRequired) headers['x-api-key'] = API_KEY;
   let response;
-  try {
-    response = await fetch(url, { headers, signal: AbortSignal.timeout(timeout), redirect: 'follow' });
-  } catch (error) {
-    if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timed? ?out|abort/i.test(error?.message || '')) {
-      throw new Error('CineSubz API timeout (' + Math.round(timeout / 1000) + 's) at ' + endpoint + '. API server එක ප්‍රමාදයි; ටිකකින් නැවත try කරන්න.');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      response = await fetch(url, { headers, signal: AbortSignal.timeout(timeout), redirect: 'follow' });
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timed? ?out|abort/i.test(error?.message || '')) {
+        throw new Error('CineSubz API timeout (' + Math.round(timeout / 1000) + 's) at ' + endpoint + '. API server එක ප්‍රමාදයි; ටිකකින් නැවත try කරන්න.');
+      }
+      throw error;
     }
-    throw error;
+    if (![500, 502, 503, 504].includes(response.status) || attempt === 2) break;
+    await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
   }
   const raw = await response.text();
   let body;
@@ -226,8 +230,16 @@ function numbered(list, render) {
 }
 function searchMenu(query, movies, shows) {
   const lines = ['*╭━━〔 🎬 CINESUBZ 2 SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), ''];
-  if (movies.length) lines.push('*🎬 MOVIES*', numbered(movies, item => bold(item.title)), '');
-  if (shows.length) lines.push('*📺 TV SERIES*', numbered(shows, item => bold(item.title)), '');
+  if (movies.length) {
+    lines.push('*🎬 MOVIES*');
+    movies.forEach((item, index) => lines.push('*' + (index + 1) + '.* ' + bold(item.title)));
+    lines.push('');
+  }
+  if (shows.length) {
+    lines.push('*📺 TV SERIES*');
+    shows.forEach((item, index) => lines.push('*' + (movies.length + index + 1) + '.* ' + bold(item.title)));
+    lines.push('');
+  }
   lines.push('━━━━━━━━━━━━━━━━━━━━', '↪️ Reply to this message with a number', '⏳ Menu expires in 30 minutes', '*✦ GOD VOIP MD*');
   return lines.join('\n');
 }
@@ -409,11 +421,13 @@ async function deliverSeason(c, session, quality) {
   const report = ['*📦 SEASON DELIVERY REPORT*', '🎥 Quality: ' + bold(quality.quality), '✅ Sent: ' + sent + '/' + session.prepared.length];
   if (failed.length) report.push('❌ Failed: ' + failed.length, ...failed.slice(0, 12).map(x => '• ' + x));
   report.push('*✦ GOD VOIP MD*');
+  await react(c, '⬆️');
   await say(c, report.join('\n'));
 }
 async function choose(c, number) {
   const session = getSession(c);
   if (!session) return false;
+  await react(c, '⬇️');
   if (session.mode === 'results') {
     const item = session.items[number - 1];
     if (!item) return say(c, '*❌ Invalid result number.*'), true;
@@ -430,14 +444,12 @@ async function choose(c, number) {
   if (session.mode === 'qualities') {
     const selected = session.qualities[number - 1];
     if (!selected) return say(c, '*❌ Invalid quality number.*'), true;
-    await react(c, '⬇️');
     await sendSelected(c, session, selected);
     return true;
   }
   if (session.mode === 'bulk') {
     const selected = session.qualities[number - 1];
     if (!selected) return say(c, '*❌ Invalid quality number.*'), true;
-    await react(c, '⬇️');
     await deliverSeason(c, session, selected);
     return true;
   }

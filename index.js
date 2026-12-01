@@ -1400,6 +1400,15 @@ function senderNumbers(m) {
 // Recent message cache: WhatsApp strips url/mediaKey/directPath from QUOTED media,
 // so plugins (.vv / .link) need the ORIGINAL message the bot received earlier.
 const MSG_CACHE = new Map();
+const STATUS_CACHE = new Map();
+function cacheStatus(m) {
+    if (m?.key?.remoteJid !== 'status@broadcast' || !m.key?.id || !m.message) return;
+    const inner = unwrapMessage(m.message);
+    if (!(inner.imageMessage || inner.videoMessage || inner.audioMessage || inner.documentMessage)) return;
+    STATUS_CACHE.set(m.key.id, m);
+    if (STATUS_CACHE.size > 500) STATUS_CACHE.delete(STATUS_CACHE.keys().next().value);
+}
+const getCachedStatus = (id) => id ? STATUS_CACHE.get(id) || null : null;
 function cacheMessage(m) {
     const id = m?.key?.id;
     if (!id || !m.message) return;
@@ -1480,7 +1489,7 @@ async function executeCommand(sock, m) {
                 const handled = await activePlugin.onMessage({
                     sock, m, jid, config, prefix, reply, text: trimmed,
                     args: [], isOwner: !!m.key.fromMe,
-                    getCachedMessage,
+                    getCachedMessage, getCachedStatus,
                     state: { plugins: PLUGIN_LIST, pluginCount: PLUGIN_LIST.length }
                 });
                 if (handled) {
@@ -1535,7 +1544,7 @@ async function executeCommand(sock, m) {
 
     if (plugin) {
         const ctx = {
-            sock, m, jid, config, prefix, isOwner, getCachedMessage,
+            sock, m, jid, config, prefix, isOwner, getCachedMessage, getCachedStatus,
             args: rawArgs,
             text: rawArgs.join(' '),
             reply,
@@ -1676,7 +1685,11 @@ async function start() {
     const recentlyDispatched = new Map();
     sock.ev.on('messages.upsert', ({ messages }) => {
         for (const m of messages || []) {
-            if (!m?.message || m.key?.remoteJid === 'status@broadcast') continue;
+            if (!m?.message) continue;
+            if (m.key?.remoteJid === 'status@broadcast') {
+                cacheStatus(m);
+                continue;
+            }
             cacheMessage(m);
 
             const messageId = m.key?.id;
