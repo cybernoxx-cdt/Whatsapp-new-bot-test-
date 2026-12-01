@@ -426,6 +426,25 @@ async function deliverSeason(c, session, quality) {
   await react(c, '⬆️');
   await say(c, report.join('\n'));
 }
+async function showEpisodePage(c, session, page = 0) {
+  const pageSize = 8;
+  const start = page * pageSize;
+  const pageEpisodes = session.season.episodes.slice(start, start + pageSize);
+  const choices = [
+    ...(page === 0 ? [{ type: 'bulk', season: session.season }] : []),
+    ...pageEpisodes.map(episode => ({ type: 'episode', episode, season: session.season }))
+  ];
+  const hasNext = start + pageSize < session.season.episodes.length;
+  if (hasNext) choices.push({ type: 'next', page: page + 1 });
+  setSession(c, { mode: 'tv_episodes', title: session.title, season: session.season, choices, page });
+  const current = getSession(c);
+  const rows = choices.map((choice, index) => choice.type === 'bulk'
+    ? { id: 'cz2:' + current.id + ':' + (index + 1), title: '📦 All Episodes', description: 'Download complete season' }
+    : choice.type === 'next'
+      ? { id: 'cz2:' + current.id + ':' + (index + 1), title: '➡️ More Episodes', description: 'Continue to next episode list' }
+      : { id: 'cz2:' + current.id + ':' + (index + 1), title: 'Episode ' + clean(choice.episode.number, 8), description: clean(choice.episode.title || 'Select episode', 70) });
+  return promptWithButtons(c, '*📺 ' + bold(session.title) + ' — Season ' + clean(session.season.number, 8) + '*\\n\\nChoose an episode or download the complete season.', [], [], { buttonText: 'Select Episode', sections: [{ title: '🎞️ EPISODES ' + (page + 1), rows }] });
+}
 async function choose(c, number) {
   const session = getSession(c);
   if (!session) return false;
@@ -439,16 +458,12 @@ async function choose(c, number) {
   if (session.mode === 'tv') {
     const season = session.seasons[number - 1];
     if (!season) return say(c, '*❌ Invalid season number.*'), true;
-    const choices = [{ type: 'bulk', season }, ...season.episodes.map(episode => ({ type: 'episode', episode, season }))];
-    setSession(c, { mode: 'tv_episodes', title: session.title, season, choices });
-    const currentEpisodes = getSession(c);
-    const rows = [{ id: 'cz2:' + currentEpisodes.id + ':1', title: '📦 All Episodes', description: 'Download complete season' },
-      ...season.episodes.slice(0, 9).map((episode, index) => ({ id: 'cz2:' + currentEpisodes.id + ':' + (index + 2), title: 'Episode ' + clean(episode.number, 8), description: clean(episode.title || 'Select episode', 70) }))];
-    return promptWithButtons(c, '*📺 ' + bold(session.title) + ' — Season ' + clean(season.number, 8) + '*\\n\\nChoose all episodes or one episode.', [], [], { buttonText: 'Select Episode', sections: [{ title: '🎞️ EPISODES', rows }] });
+    return showEpisodePage(c, { title: session.title, season }, 0);
   }
   if (session.mode === 'tv_episodes') {
     const choice = session.choices[number - 1];
     if (!choice) return say(c, '*❌ Invalid episode number.*'), true;
+    if (choice.type === 'next') return showEpisodePage(c, session, choice.page);
     if (choice.type === 'bulk') await prepareSeason(c, session, choice.season);
     else await episodeQualities(c, { ...choice.episode, seasonNumber: choice.season.number }, session.title);
     return true;
