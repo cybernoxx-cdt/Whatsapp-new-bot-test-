@@ -235,7 +235,7 @@ function posterFrom(item) {
       const value = object?.[key];
       const candidate = typeof value === 'string' ? value : value?.url || value?.src || '';
       const url = safeHttp(candidate);
-      if (url && !/\\.(mp4|mkv|mp3|zip|pdf)(?:$|[?#])/i.test(url)) return url;
+      if (url && !/\.(mp4|mkv|mp3|zip|pdf)(?:$|[?#])/i.test(url)) return url;
     }
   }
   return '';
@@ -243,7 +243,7 @@ function posterFrom(item) {
 async function promptWithButtons(c, text, labels = [], cards = [], options = {}) {
   const session = getSession(c), id = session?.id;
   const rows = labels.slice(0, 10).map((label, index) => {
-    const value = String(label).replace(/^\\d+\\.\\s*/, ''), parts = value.split(' — ');
+    const value = String(label).replace(/^\d+\.\s*/, ''), parts = value.split(' — ');
     return { id: 'cz2:' + id + ':' + (index + 1), title: clean((index + 1) + '. ' + parts[0], 24), description: clean(parts.slice(1).join(' — ') || value, 72) };
   });
   const nativeFlow = rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
@@ -449,7 +449,7 @@ async function choose(c, number) {
   }
   if (session.mode === 'qualities' && number === 10) {
     const caption = (session.detailText || ('*🎬 ' + bold(session.title) + '*')) + '\n\n✦ *GOD VOIP MD*';
-    await c.sock.sendMessage(c.jid, { image: { url: session.detailPoster || '${banner}' }, caption }, { quoted: c.m });
+    await c.sock.sendMessage(c.jid, { image: { url: session.detailPoster || 'https://file.dnuz.top/f2fuok.jpeg' }, caption }, { quoted: c.m });
     return true;
   }
   if (session.mode === 'qualities') {
