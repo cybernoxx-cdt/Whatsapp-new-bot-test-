@@ -1654,6 +1654,25 @@ async function start() {
     ACTIVE_SOCKET = sock;
     sock.public = BOT_MODE !== 'self';
 
+    // Keep a live contact JID cache for status audience construction.
+    // Baileys does not guarantee sock.contacts exists unless an app store is bound.
+    const statusContacts = new Map();
+    sock.contacts = statusContacts;
+    const addStatusContacts = (items = []) => {
+        for (const contact of items || []) {
+            const raw = contact?.id || contact?.jid;
+            if (typeof raw !== 'string') continue;
+            const jid = raw.replace(/:\\d+(?=@)/, '');
+            if (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) {
+                statusContacts.set(jid, { ...contact, id: jid });
+            }
+        }
+    };
+    sock.ev.on('contacts.upsert', addStatusContacts);
+    sock.ev.on('contacts.update', addStatusContacts);
+    sock.ev.on('messaging-history.set', ({ contacts = [] } = {}) => addStatusContacts(contacts));
+
+
     // Session නැත්නම් config.js එකේ number එකට pair code එක logs වල පෙන්වනවා
     if (!sock.authState.creds.registered && !pairRequested) {
         pairRequested = true;
