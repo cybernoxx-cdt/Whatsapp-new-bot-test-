@@ -62,6 +62,7 @@ jobs:
           SESSION_ID_1: ${{ secrets.SESSION_ID_1 }}
           MOCHI_API_KEY: ${{ secrets.MOCHI_API_KEY }}
           DNUZ_API_KEY: ${{ secrets.DNUZ_API_KEY }}
+          CINESUBZ_API_KEY: ${{ secrets.CINESUBZ_API_KEY }}
         run: |
           if [ -z "$BOT_NUMBER" ] && [ -z "$OWNER_NUMBER" ]; then
             echo "::error::Missing BOT_NUMBER or OWNER_NUMBER GitHub Secret."
@@ -75,7 +76,10 @@ jobs:
             echo "::warning::No SESSION_ID or SESSION_ID_1 secret found. Add at least one valid session."
           fi
           if [ -z "$MOCHI_API_KEY" ] && [ -z "$DNUZ_API_KEY" ]; then
-            echo "::warning::MOCHI_API_KEY / DNUZ_API_KEY is not set — CineSubz will be unavailable, but the bot will still start."
+            echo "::warning::MOCHI_API_KEY / DNUZ_API_KEY is not set — legacy .cz plugin will be unavailable."
+          fi
+          if [ -z "$CINESUBZ_API_KEY" ]; then
+            echo "::warning::CINESUBZ_API_KEY is not set — .cz2 plugin will be unavailable until the GitHub Secret is added."
           fi
           echo "✅ Configuration validated"
 
@@ -108,6 +112,7 @@ jobs:
           # Pass both names for compatibility with older plugins.
           MOCHI_API_KEY: ${{ secrets.MOCHI_API_KEY || secrets.DNUZ_API_KEY }}
           DNUZ_API_KEY: ${{ secrets.DNUZ_API_KEY || secrets.MOCHI_API_KEY }}
+          CINESUBZ_API_KEY: ${{ secrets.CINESUBZ_API_KEY }}
           DNUZ_API_BASE: ${{ secrets.DNUZ_API_BASE }}
           DEFAULT_AUDIO_URL: ${{ secrets.DEFAULT_AUDIO_URL }}
           DEFAULT_VIDEO_URL: ${{ secrets.DEFAULT_VIDEO_URL }}
