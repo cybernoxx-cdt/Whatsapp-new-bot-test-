@@ -266,7 +266,7 @@ function searchMenu(query, movies, shows) {
     shows.forEach((item, index) => lines.push('*' + (movies.length + index + 1) + '.* ' + bold(item.title)));
     lines.push('');
   }
-  lines.push('━━━━━━━━━━━━━━━━━━━━', '↪️ Reply to this message with a number', '⏳ Menu expires in 30 minutes', '*✦ GOD VOIP MD*');
+  lines.push('━━━━━━━━━━━━━━━━━━━━', '↪️ Tap Select Title or reply with a number', '⏳ Menu expires in 30 minutes', '*✦ GOD VOIP MD*');
   return lines.join('\n');
 }
 async function search(c, query, filter = 'all', page = 1) {
@@ -306,7 +306,7 @@ async function openDetails(c, item) {
     if (qualities.length) {
       qualities = qualities.slice(0, 9);
       lines.push('', '*⬇️ SELECT DOWNLOAD QUALITY*', 'Choose a resolution from the list below.');
-      setSession(c, { mode: 'qualities', title, sourceUrl: item.url, qualities, detailText: lines.join('\n'), detailPoster: poster });
+      setSession(c, { mode: 'qualities', title, sourceUrl: item.url, qualities, detailText: lines.join('\n'), detailPoster: poster, hasDetailsOption: true });
     } else lines.push('', '❌ Download qualities are not available.');
   }
   lines.push('', '✦ *GOD VOIP MD*');
@@ -447,7 +447,7 @@ async function choose(c, number) {
     else await episodeQualities(c, { ...choice.episode, seasonNumber: choice.season.number }, session.title);
     return true;
   }
-  if (session.mode === 'qualities' && number === 10) {
+  if (session.mode === 'qualities' && session.hasDetailsOption && number === 10) {
     const caption = (session.detailText || ('*🎬 ' + bold(session.title) + '*')) + '\n\n✦ *GOD VOIP MD*';
     await c.sock.sendMessage(c.jid, { image: { url: session.detailPoster || 'https://file.dnuz.top/f2fuok.jpeg' }, caption }, { quoted: c.m });
     return true;
