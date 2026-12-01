@@ -86,7 +86,7 @@ export default {
         await sock.sendMessage('status@broadcast', payload, { broadcast: true, statusJidList: viewers });
       }
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
-      return reply('✅ *WhatsApp Status Uploaded*\n📝 *Title:* ' + title + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n✦ Original media quality preserved where WhatsApp allows.');
+      return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n✦ Original media quality preserved where WhatsApp allows.');
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
       return reply('❌ *Status upload failed:* ' + String(error?.message || error).slice(0, 240));
