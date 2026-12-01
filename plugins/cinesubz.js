@@ -249,7 +249,13 @@ function detailText(data, item, kind) {
   if (runtime) lines.push('⏱️ *Runtime:* ' + clean(runtime, 50));
   if (status) lines.push('📌 *Status:* ' + clean(status, 50));
   if (seasons || (kind === 'tv' && Array.isArray(data?.seasons))) lines.push('📚 *Seasons:* ' + clean(seasons || data.seasons.length, 20));
-  if (description) lines.push('', '📝 *Overview:*', clean(description, 650));
+  const overviewText = clean(description, 900);
+  const noisyOverview = /online\\s*watch|direct\\s*download|telegram\\s*download|\\?\\s*(?:quality|season|episode)/i.test(overviewText);
+  if (overviewText && !noisyOverview) lines.push('', '📝 *Overview:*', overviewText.slice(0, 650));
+  const language = firstValue(sources, ['language', 'audio_language', 'subtitle_language']);
+  const network = firstValue(sources, ['network', 'channel']);
+  if (language) lines.push('🌐 *Language:* ' + clean(language, 60));
+  if (network && kind === 'tv') lines.push('📡 *Network:* ' + clean(network, 60));
   lines.push('', '*✦ GOD VOIP MD*');
   return lines.join('\n');
 }
