@@ -228,6 +228,38 @@ function seasonRecords(data) {
 function numbered(list, render) {
   return list.map((item, index) => '*' + (index + 1) + '.* ' + render(item)).join('\n');
 }
+function posterFrom(item) {
+  const keys = ['poster', 'poster_url', 'posterUrl', 'image', 'image_url', 'imageUrl', 'thumbnail', 'thumbnail_url', 'thumbnailUrl', 'cover', 'cover_url'];
+  for (const object of objectsDeep(item)) {
+    for (const key of keys) {
+      const value = object?.[key];
+      const candidate = typeof value === 'string' ? value : value?.url || value?.src || '';
+      const url = safeHttp(candidate);
+      if (url && !/\\.(mp4|mkv|mp3|zip|pdf)(?:$|[?#])/i.test(url)) return url;
+    }
+  }
+  return '';
+}
+async function promptWithButtons(c, text, labels = [], cards = []) {
+  const session = getSession(c);
+  const id = session?.id;
+  const nativeFlow = labels.slice(0, 10).map((label, index) => ({
+    text: clean(label, 40),
+    id: 'cz2:' + id + ':' + (index + 1)
+  }));
+  const payload = {
+    text,
+    footer: '✦ GOD VOIP MD',
+    ...(nativeFlow.length ? { nativeFlow } : {}),
+    ...(cards.length ? { cards: cards.slice(0, 10) } : {})
+  };
+  const sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
+  const current = getSession(c);
+  if (current && current.id === id) {
+    sessions.set(sessionKey(c), { ...current, promptId: sent?.key?.id || null, at: Date.now() });
+  }
+  return sent;
+}
 function searchMenu(query, movies, shows) {
   const lines = ['*╭━━〔 🎬 CINESUBZ 2 SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), ''];
   if (movies.length) {
@@ -253,7 +285,18 @@ async function search(c, query, filter = 'all', page = 1) {
   const items = [...movies, ...shows];
   if (!items.length) return say(c, '*😕 Results නැහැ. වෙනත් search එකක් උත්සාහ කරන්න.*');
   setSession(c, { mode: 'results', items });
-  return prompt(c, searchMenu(query || (filter === 'movies' ? 'Movies' : filter === 'tvshows' ? 'TV Shows' : filter.slice(6)), movies, shows));
+  const labels = items.map((item, index) => (index + 1) + '. ' + (item.kind === 'tv' ? '📺 ' : '🎬 ') + item.title);
+  const cards = items.slice(0, 10).flatMap((item, index) => {
+    const poster = posterFrom(item);
+    if (!poster) return [];
+    return [{
+      image: { url: poster },
+      title: clean(item.title, 80),
+      caption: item.kind === 'tv' ? '📺 TV Series' : '🎬 Movie',
+      nativeFlow: [{ text: 'Open', id: 'cz2:' + getSession(c)?.id + ':' + (index + 1) }]
+    }];
+  });
+  return promptWithButtons(c, searchMenu(query || (filter === 'movies' ? 'Movies' : filter === 'tvshows' ? 'TV Shows' : filter.slice(6)), movies, shows), labels, cards);
 }
 async function openDetails(c, item) {
   const body = await api('/api/detail', { url: item.url, resolveDownloads: 'true' }, { timeout: 90000 });
@@ -294,9 +337,9 @@ async function openDetails(c, item) {
   lines.push('', '✦ *GOD VOIP MD*');
   let sent;
   if (poster && safeHttp(poster)) {
-    try { sent = await c.sock.sendMessage(c.jid, { image: { url: safeHttp(poster) }, caption: lines.join('\n') }, { quoted: c.m }); }
+    try { sent = await c.sock.sendMessage(c.jid, { image: { url: safeHttp(poster) }, caption: lines.join('\n'), ...(item.kind !== 'tv' && getSession(c)?.mode === 'qualities' ? { footer: '✦ GOD VOIP MD', nativeFlow: getSession(c).qualities.slice(0, 10).map((q, i) => ({ text: '🎥 ' + q.quality, id: 'cz2:' + getSession(c).id + ':' + (i + 1) })) } : {}) }, { quoted: c.m }); }
     catch { sent = await say(c, lines.join('\n')); }
-  } else sent = await say(c, lines.join('\n'));
+  } else sent = await c.sock.sendMessage(c.jid, { text: lines.join('\n'), ...(item.kind !== 'tv' && getSession(c)?.mode === 'qualities' ? { footer: '✦ GOD VOIP MD', nativeFlow: getSession(c).qualities.slice(0, 10).map((q, i) => ({ text: '🎥 ' + q.quality, id: 'cz2:' + getSession(c).id + ':' + (i + 1) })) } : {}) }, { quoted: c.m });
   const current = getSession(c);
   if (current && sent?.key?.id && current.mode === 'qualities') {
     current.promptId = sent.key.id;
@@ -320,7 +363,7 @@ async function openDetails(c, item) {
     }
     menu.push('↪️ Reply with a number', '*✦ GOD VOIP MD*');
     setSession(c, { mode: 'tv', title, choices });
-    return prompt(c, menu.join('\n'));
+    return promptWithButtons(c, menu.join('\n'), choices.slice(0, 10).map(choice => choice.type === 'season' ? '📦 Season ' + choice.season.number + ' — All' : '🎞️ Episode ' + choice.episode.number));
   }
   const active = getSession(c);
   if (!active || active.mode !== 'qualities') return say(c, '*❌ මේ movie එකට download qualities හමු වුණේ නැහැ.*');
@@ -345,7 +388,7 @@ async function episodeQualities(c, episode, title) {
   }
   if (!qualities.length) return say(c, '*❌ Episode එකට qualities නැහැ.*');
   setSession(c, { mode: 'qualities', title: title + ' — S' + (episode.seasonNumber || '') + 'E' + episode.number, sourceUrl: episode.url, qualities });
-  return prompt(c, qualityMenu(episode.title, qualities));
+  return promptWithButtons(c, qualityMenu(episode.title, qualities), qualities.slice(0, 10).map(q => '🎥 ' + q.quality));
 }
 async function resolveSelected(c, session, selected) {
   const quality = selected.quality || qualityName(selected);
@@ -399,7 +442,7 @@ async function prepareSeason(c, session, season) {
   const common = prepared[0].qualities.filter(q => prepared.every(entry => entry.qualities.some(other => qualityKey(other) === qualityKey(q))));
   if (!common.length) return say(c, '*❌ සියලුම episodes වලට පොදු quality එකක් නැහැ.*');
   setSession(c, { mode: 'bulk', title: session.title, season, prepared, qualities: common });
-  return prompt(c, qualityMenu(session.title + ' — Season ' + season.number, common));
+  return promptWithButtons(c, qualityMenu(session.title + ' — Season ' + season.number, common), common.slice(0, 10).map(q => '🎥 ' + q.quality));
 }
 async function deliverSeason(c, session, quality) {
   let sent = 0;
@@ -488,7 +531,7 @@ async function replySelection(c, value) {
   if (context.stanzaId && session.promptId && context.stanzaId !== session.promptId) return false;
   if (session.busy) return true;
   sessions.set(sessionKey(c), { ...session, busy: true, at: Date.now() });
-  try { return await choose(c, Number(value)); }
+  try { return await choose(c, button ? Number(button[2]) : Number(value)); }
   catch (error) {
     console.error('[CINESUBZ2]', error?.stack || error);
     await say(c, '*❌ CineSubz 2 error:* ' + bold(error.message || 'Unknown error'));
