@@ -416,16 +416,35 @@ async function choose(c, number) {
 }
 async function replySelection(c, value) {
   const session = getSession(c);
-  if (!session || !session.promptId || !/^\d{1,3}$/.test(value)) return false;
+  if (!session || !/^\d{1,3}$/.test(value)) return false;
+
+  // Baileys/WhatsApp may omit quoted stanza metadata on self-chat replies,
+  // and some message types wrap contextInfo differently. The active session
+  // is already scoped to this chat (and participant in groups), so only reject
+  // a reply when WhatsApp supplies a stanzaId that points to another prompt.
   let message = c.m?.message || {};
-  for (let i = 0; i < 6; i++) {
-    const next = message.ephemeralMessage?.message || message.viewOnceMessage?.message ||
-      message.viewOnceMessageV2?.message || message.documentWithCaptionMessage?.message;
+  let context = {};
+  for (let i = 0; i < 8 && message; i++) {
+    context =
+      message.extendedTextMessage?.contextInfo ||
+      message.imageMessage?.contextInfo ||
+      message.videoMessage?.contextInfo ||
+      message.documentMessage?.contextInfo ||
+      message.buttonsResponseMessage?.contextInfo ||
+      message.templateButtonReplyMessage?.contextInfo ||
+      message.listResponseMessage?.contextInfo ||
+      message.interactiveResponseMessage?.contextInfo ||
+      {};
+    if (context.stanzaId) break;
+    const next = message.ephemeralMessage?.message ||
+      message.viewOnceMessage?.message ||
+      message.viewOnceMessageV2?.message ||
+      message.documentWithCaptionMessage?.message ||
+      message.editedMessage?.message;
     if (!next) break;
     message = next;
   }
-  const context = message.extendedTextMessage?.contextInfo || message.imageMessage?.contextInfo || {};
-  if (context.stanzaId !== session.promptId) return false;
+  if (context.stanzaId && session.promptId && context.stanzaId !== session.promptId) return false;
   if (session.busy) return true;
   sessions.set(sessionKey(c), { ...session, busy: true, at: Date.now() });
   try { return await choose(c, Number(value)); }
