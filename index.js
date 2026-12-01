@@ -1359,6 +1359,14 @@ function extractCommandText(message) {
         current.buttonsResponseMessage?.selectedButtonId ||
         current.templateButtonReplyMessage?.selectedId ||
         current.listResponseMessage?.singleSelectReply?.selectedRowId ||
+        (() => {
+            const raw = current.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
+            if (!raw) return '';
+            try {
+                const parsed = JSON.parse(raw);
+                return parsed.id || parsed.selectedId || parsed.row_id || parsed.rowId || '';
+            } catch { return ''; }
+        })() ||
         '';
 }
 
@@ -1596,7 +1604,12 @@ async function start() {
     if (starting) return;
     starting = true;
     const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
-    const { version } = await fetchLatestBaileysVersion();
+    // v0.1.6 ships the WhatsApp Web protocol sync. Keep a known-good
+    // protocol fallback so a temporary version-endpoint outage cannot stop boot.
+    const latestVersion = await fetchLatestBaileysVersion().catch(() => null);
+    const version = Array.isArray(latestVersion?.version)
+        ? latestVersion.version
+        : [2, 3000, 1056491763];
     // Never allow Baileys/libsignal to dump Signal SessionEntry ratchet objects.
     // A no-op logger is stricter than relying on the package's pino level handling.
     const logger = {
