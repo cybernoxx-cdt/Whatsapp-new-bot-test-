@@ -30,7 +30,7 @@ export default {
             .map(([category, names]) => {
                 const heading = categoryLabels[category] || ('🔹 ' + category.toUpperCase());
                 return '*' + heading + '*\\n' + names.sort((a, b) => a.localeCompare(b))
-                    .map(name => '▫️ `' + prefix + name + '`').join('\\n');
+                    .map(name => '▫️ `' + prefix + name + '`').join('\n');
             }).join('\\n\\n');
 
         const caption = [
