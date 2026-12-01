@@ -77,14 +77,22 @@ export default {
       const payload = media.type === 'image'
         ? { image: buffer, mimetype: mime, ...caption }
         : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
-      const viewers = getViewers(sock);
-      // @dnuzi/baileys sendStatus requires statusJidList even when the contact cache is empty.
-      // An empty array is valid and avoids calling the API with the required option omitted.
-      if (typeof sock.sendStatus === 'function') {
-        await sock.sendStatus(payload, { statusJidList: viewers });
-      } else {
-        await sock.sendMessage('status@broadcast', payload, { broadcast: true, statusJidList: viewers });
+      let viewers = getViewers(sock);
+      // The status API requires an explicit audience list. If the socket has
+      // no synced contacts, fall back to the authenticated account JID so the
+      // request always carries a valid JID instead of an undefined/empty option.
+      if (!viewers.length) {
+        const ownJid = String(sock.user?.id || '').replace(/:\\d+(?=@)/, '');
+        if (ownJid.endsWith('@s.whatsapp.net')) viewers = [ownJid];
       }
+      if (!viewers.length) throw new Error('WhatsApp contacts/audience list is not available yet. Sync contacts or try after reconnecting.');
+      // Use the documented Baileys broadcast sendMessage API directly.
+      // Some @dnuzi/baileys builds expose sendStatus but reject its options
+      // wrapper; sendMessage supports statusJidList in message options.
+      await sock.sendMessage('status@broadcast', payload, {
+        broadcast: true,
+        statusJidList: viewers,
+      });
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
       return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n✦ Original media quality preserved where WhatsApp allows.');
     } catch (error) {
