@@ -278,20 +278,25 @@ function detailText(data, item, kind) {
   lines.push('', '*✦ GOD VOIP MD*');
   return lines.join('\n');
 }
-async function sendInfoCard(c, data, item, kind) {
+async function sendInfoCard(c, data, item, kind, extra = '') {
   const sources = [data, data?.details, data?.movie, data?.tvshow, data?.series, item];
-  const caption = detailText(data, item, kind);
+  const caption = detailText(data, item, kind) + (extra ? '\n\n' + extra : '');
   const imageUrl = imageFrom(sources) || await pagePoster(item?.url);
+  let sent;
   if (imageUrl) {
     try {
-      await c.sock.sendMessage(c.jid, { image: { url: imageUrl }, caption }, { quoted: c.m });
-      return true;
+      sent = await c.sock.sendMessage(c.jid, { image: { url: imageUrl }, caption }, { quoted: c.m });
     } catch (error) {
       console.error('[CINESUBZ POSTER]', error?.message || error);
     }
   }
-  await say(c, caption + '\n\n🖼️ *Poster image is not available from the source.*');
-  return false;
+  if (!sent) sent = await say(c, caption + (imageUrl ? '' : '\n\n🖼️ *Poster image is not available from the source.*'));
+  const current = getSession(c);
+  if (current && sent?.key?.id) {
+    current.promptId = sent.key.id;
+    current.busy = false;
+  }
+  return !!sent;
 }
 
 async function openMovie(c, item) {
@@ -304,11 +309,11 @@ async function openMovie(c, item) {
     .map(option => typeof option === 'string' ? option : ({ ...option, link: optionPageUrl(option) }))
     .filter(option => !!optionPageUrl(option));
   setSession(c, { mode: 'movie', title: data.title || item.title, links });
-  await sendInfoCard(c, data, item, 'movie');
   if (links.length) {
-    const lines = ['*⬇️ MOVIE DOWNLOAD QUALITIES*', numbered(links.slice(0, 10), qualityLabel), '', '↪️ Tap a button or reply with a quality number'];
-    return promptWithButtons(c, lines.join('\n'), links.slice(0, 10).map(option => `⬇️ ${qualityLabel(option)}`));
+    const qualityText = ['*⬇️ SELECT DOWNLOAD QUALITY*', numbered(links.slice(0, 10), option => '🎥 ' + bold(qualityLabel(option)) + (sizeLabel(option) ? ' • 💾 ' + bold(sizeLabel(option)) : '')), '', '↪️ Reply to this details message with a quality number'].join('\n');
+    return sendInfoCard(c, data, item, 'movie', qualityText);
   }
+  await sendInfoCard(c, data, item, 'movie');
   return say(c, '*❌ No download qualities found for this movie.*');
 }
 async function openTv(c, item) {
@@ -425,8 +430,7 @@ async function downloadOne(c, session, option) {
   } else {
     await sendMedia(c, media, session.episode, 0, 1, session.title);
   }
-  await react(c, '✅');
-  await say(c, '*✅ MP4 sent successfully.*');
+  await react(c, '⬆️');
 }
 async function mapLimit(items, limit, worker) {
   const output = new Array(items.length);
