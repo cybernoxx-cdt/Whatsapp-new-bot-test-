@@ -69,18 +69,21 @@ export default {
     if (!media) return reply('📤 *HD STATUS UPLOADER*\n\nPhoto/video එකකට reply කරලා title එකත් එක්ක command එක යවන්න.\n\nExamples:\n.upstatus My New Photo\n.upstatus Night Vibes 🌙\n\nImage/video files document විදිහට එව්වත් support කරනවා.');
     if (media.type === 'document') return reply('❌ මේ document එක image/video එකක් නෙවෙයි. PDF හෝ වෙනත් document එකක් photo/video status එකක් විදිහට upload කරන්න බැහැ.');
     const title = titleFrom(args);
-    if (!title) return reply('❌ Status title එක command එකත් එක්කම දෙන්න. Example: .upstatus My Status Title');
     try {
       await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
       const buffer = await download(media.node, media.downloadType || media.type);
       const mime = String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4'));
-      const payload = media.type === 'image' ? { image: buffer, mimetype: mime, caption: title } : { video: buffer, mimetype: mime, caption: title, gifPlayback: false };
+      const caption = title ? { caption: title } : {};
+      const payload = media.type === 'image'
+        ? { image: buffer, mimetype: mime, ...caption }
+        : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
       const viewers = getViewers(sock);
+      // @dnuzi/baileys sendStatus requires statusJidList even when the contact cache is empty.
+      // An empty array is valid and avoids calling the API with the required option omitted.
       if (typeof sock.sendStatus === 'function') {
-        if (viewers.length) await sock.sendStatus(payload, { statusJidList: viewers });
-        else await sock.sendStatus(payload);
+        await sock.sendStatus(payload, { statusJidList: viewers });
       } else {
-        await sock.sendMessage('status@broadcast', payload, { broadcast: true, ...(viewers.length ? { statusJidList: viewers } : {}) });
+        await sock.sendMessage('status@broadcast', payload, { broadcast: true, statusJidList: viewers });
       }
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
       return reply('✅ *WhatsApp Status Uploaded*\n📝 *Title:* ' + title + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n✦ Original media quality preserved where WhatsApp allows.');
