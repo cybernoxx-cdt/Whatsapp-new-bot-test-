@@ -1254,7 +1254,31 @@ async function dialPrepared(kind, number, prepared, sock = null) {
         let recordingStarted = false;
         let finalizing = false;
         let inboundFrames = 0;
+        const pendingPcm = [];
         const tempDir = process.env.TMP_DIR || './tmp';
+
+        // Outgoing calls expose the remote microphone on the Call instance,
+        // not through the Voip-level incoming-call event.
+        const writeInboundPcm = pcm => {
+            if (!(pcm instanceof Float32Array)) {
+                console.log('[CALL RECORD] Unsupported inbound PCM type:', pcm?.constructor?.name || typeof pcm);
+                return;
+            }
+            if (!recordingStarted || finalizing || !recorder?.stdin?.writable) {
+                if (!finalizing && pendingPcm.length < 100) pendingPcm.push(pcm.slice());
+                return;
+            }
+            try {
+                const chunk = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+                if (chunk.length && recorder.stdin.write(chunk)) inboundFrames++;
+                else if (chunk.length) inboundFrames++;
+            } catch (error) {
+                console.log('[CALL RECORD] PCM write failed:', error?.message || error);
+            }
+        };
+
+        // Register immediately after VOIP.call() returns, before the peer answers.
+        call.on('inbound_audio', writeInboundPcm);
         const safeCallId = String(callId).replace(/[^a-zA-Z0-9_-]/g, '_');
         const outputFile = path.join(tempDir, `call-inbound-${safeCallId}-${crypto.randomUUID()}.ogg`);
 
@@ -1284,21 +1308,10 @@ async function dialPrepared(kind, number, prepared, sock = null) {
             });
             recordingStarted = true;
             inboundRecorders.set(callId, {
-                write: pcm => {
-                    if (!recordingStarted || finalizing || !recorder?.stdin?.writable) return;
-                    try {
-                        if (!(pcm instanceof Float32Array)) throw new Error('Expected Float32Array PCM from @dnuzi/baileys');
-                        const chunk = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-                        if (chunk.length) {
-                            recorder.stdin.write(chunk);
-                            inboundFrames++;
-                        }
-                    } catch (error) {
-                        console.log('[CALL RECORD] PCM write failed:', error?.message || error);
-                    }
-                },
+                write: writeInboundPcm,
                 finish: finishRecording,
             });
+            for (const pcm of pendingPcm.splice(0)) writeInboundPcm(pcm);
             console.log(`🎙️ [CALL RECORD] Remote audio capture started (${kind}):`, callId);
         };
 
