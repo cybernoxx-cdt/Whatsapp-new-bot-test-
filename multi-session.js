@@ -1,5 +1,5 @@
 // GOD VOIP MD - isolated multi-session process supervisor
-// Supports legacy SESSION_ID and numbered SESSION_ID_1 ... SESSION_ID_10.
+// Supports SESSION_ID as slot 1 and SESSION_ID_1 ... SESSION_ID_10 as slots 2 ... 11.
 
 import { spawn } from 'node:child_process';
 import path from 'node:path';
