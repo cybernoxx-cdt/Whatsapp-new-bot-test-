@@ -1391,21 +1391,61 @@ ${texts.footer}`);
         return;
     }
 
-    const lines = [];
+    const lines = numbers.map(number => `⏳ +${number} — waiting`);
+    const activeCalls = new Set();
+    let finishedCount = 0;
+    let batchFinished = false;
+    const finishBatchIfReady = async () => {
+        if (batchFinished && finishedCount >= numbers.length) {
+            await updateStatus('Completed', lines);
+        }
+    };
+    const setTargetStatus = async (index, value, terminal = false) => {
+        lines[index] = value;
+        if (terminal && !lines[index].startsWith('⏳')) finishedCount++;
+        await updateStatus(batchFinished ? 'Call updates' : `Calling · ${activeCalls.size} active`, lines);
+        await finishBatchIfReady();
+    };
+
     await updateStatus('Starting calls…', lines);
-    for (const number of numbers) {
+    for (let index = 0; index < numbers.length; index++) {
+        const number = numbers[index];
         try {
-            await Promise.race([
+            const call = await Promise.race([
                 dialPrepared(kind, number, prepared, sock),
                 sleep(VOIP_SLOT_TIMEOUT_MS).then(() => { throw new Error('Call slot wait timed out after 30s'); }),
             ]);
-            lines.push(`✅ +${number} — ringing`);
+            activeCalls.add(call);
+            let terminal = false;
+            const setLive = async (value, isTerminal = false) => {
+                if (terminal) return;
+                lines[index] = value;
+                if (isTerminal) {
+                    terminal = true;
+                    activeCalls.delete(call);
+                    finishedCount++;
+                }
+                await updateStatus(batchFinished ? 'Call updates' : `Calling · ${activeCalls.size} active`, lines);
+                await finishBatchIfReady();
+            };
+            call.on('ringing', () => { void setLive(`📳 +${number} — ringing`); });
+            call.on('connected', () => { void setLive(`✅ +${number} — answered / connected`); });
+            call.on('ended', reason => {
+                const detail = String(reason?.reason || reason?.status || reason || '').toLowerCase();
+                const declined = /reject|declin|busy|refus/.test(detail);
+                void setLive(`${declined ? '🚫' : '📴'} +${number} — ${declined ? 'declined' : 'ended'}${detail ? ' (' + detail.slice(0, 70) + ')' : ''}`, true);
+            });
+            call.on('rejected', reason => { void setLive(`🚫 +${number} — declined${reason ? ' (' + String(reason).slice(0, 70) + ')' : ''}`, true); });
+            call.on('declined', reason => { void setLive(`🚫 +${number} — declined${reason ? ' (' + String(reason).slice(0, 70) + ')' : ''}`, true); });
+            call.on('error', error => { void setLive(`❌ +${number} — ${error?.message || 'call error'}`, true); });
+            await setLive(`📡 +${number} — dialing`);
         } catch (e) {
-            lines.push(`❌ +${number} — ${e?.message || 'Call failed'}`);
+            await setTargetStatus(index, `❌ +${number} — ${e?.message || 'Call failed'}`, true);
         }
-        await updateStatus(`Calling · ${lines.length}/${numbers.length}`, lines);
     }
-    await updateStatus('Completed', lines);
+    batchFinished = true;
+    if (finishedCount >= numbers.length) await updateStatus('Completed', lines);
+    else await updateStatus('Calls in progress', lines);
 }
 
 // ================= PLUGINS =================
