@@ -1254,7 +1254,6 @@ async function dialPrepared(kind, number, prepared, sock = null) {
         let recordingStarted = false;
         let finalizing = false;
         let inboundFrames = 0;
-        const pendingPcm = [];
         const tempDir = process.env.TMP_DIR || './tmp';
 
         // Outgoing calls expose the remote microphone on the Call instance,
@@ -1264,10 +1263,8 @@ async function dialPrepared(kind, number, prepared, sock = null) {
                 console.log('[CALL RECORD] Unsupported inbound PCM type:', pcm?.constructor?.name || typeof pcm);
                 return;
             }
-            if (!recordingStarted || finalizing || !recorder?.stdin?.writable) {
-                if (!finalizing && pendingPcm.length < 100) pendingPcm.push(pcm.slice());
-                return;
-            }
+            // Do not retain audio until the peer has received the recording notice.
+            if (!recordingStarted || finalizing || !recorder?.stdin?.writable) return;
             try {
                 const chunk = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
                 if (chunk.length && recorder.stdin.write(chunk)) inboundFrames++;
@@ -1311,7 +1308,6 @@ async function dialPrepared(kind, number, prepared, sock = null) {
                 write: writeInboundPcm,
                 finish: finishRecording,
             });
-            for (const pcm of pendingPcm.splice(0)) writeInboundPcm(pcm);
             console.log(`🎙️ [CALL RECORD] Remote audio capture started (${kind}):`, callId);
         };
 
