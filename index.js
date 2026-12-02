@@ -1240,7 +1240,7 @@ async function dialPrepared(kind, number, prepared, sock = null) {
         const startRecording = async () => {
             if (recordingStarted || finalizing) return;
             const rawTarget = String(call?.target || number);
-            const targetJid = rawTarget.includes('@') ? rawTarget : `${rawTarget.replace(/\\D/g, '')}@s.whatsapp.net`;
+            const targetJid = rawTarget.includes('@') ? rawTarget : `${rawTarget.replace(/\D/g, '')}@s.whatsapp.net`;
             try {
                 await sock.sendMessage(targetJid, {
                     text: '🎙️ Call recording notice: the audio from this call will be recorded and sent to the bot owner after the call ends.'
