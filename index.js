@@ -1212,7 +1212,7 @@ async function resolveDialMedia(kind, url) {
     return prepared;
 }
 
-async function dialPrepared(kind, number, prepared) {
+async function dialPrepared(kind, number, prepared, sock = null) {
     await waitForVoip();
     console.log(`📞 Starting outgoing ${kind} call to ${number}`);
     const voip = VOIP;
@@ -1226,6 +1226,91 @@ async function dialPrepared(kind, number, prepared) {
     watchCall(call, `manual ${kind}`);
     call.on('ringing', () => console.log(`📳 ${kind} call is ringing:`, callId));
     call.on('connected', () => console.log(`✅ ${kind} call connected:`, callId));
+
+    // .acall only: record the remote peer's inbound 16 kHz mono PCM.
+    // Recording starts only after a notice has been delivered to the peer.
+    if (kind === 'audio' && sock) {
+        let recorder = null;
+        let recordingStarted = false;
+        let finalizing = false;
+        const tempDir = process.env.TMP_DIR || './tmp';
+        const safeCallId = String(callId).replace(/[^a-zA-Z0-9_-]/g, '_');
+        const outputFile = path.join(tempDir, `acall-inbound-${safeCallId}-${crypto.randomUUID()}.ogg`);
+
+        const startRecording = async () => {
+            if (recordingStarted || finalizing) return;
+            const targetJid = String(call?.target || `${number}@s.whatsapp.net`);
+            try {
+                await sock.sendMessage(targetJid, {
+                    text: '🎙️ Call recording notice: the audio from this call will be recorded and sent to the bot owner after the call ends.'
+                });
+            } catch (error) {
+                console.log('[ACALL RECORD] Notice could not be delivered; recording disabled:', error?.message || error);
+                return;
+            }
+            if (finalizing || recordingStarted) return;
+            fs.mkdirSync(tempDir, { recursive: true });
+            recorder = spawn(FFMPEG, [
+                '-hide_banner', '-loglevel', 'error',
+                '-f', 'f32le', '-ar', '16000', '-ac', '1', '-i', 'pipe:0',
+                '-c:a', 'libopus', '-b:a', '32k', '-vbr', 'on',
+                '-application', 'voip', '-f', 'ogg', '-y', outputFile
+            ], { stdio: ['pipe', 'ignore', 'pipe'] });
+            let ffmpegError = '';
+            recorder.stderr.on('data', chunk => { ffmpegError += chunk.toString(); });
+            recorder.on('error', error => console.log('[ACALL RECORD] FFmpeg error:', error?.message || error));
+            recorder.on('close', code => {
+                if (code !== 0) console.log('[ACALL RECORD] FFmpeg exited:', code, ffmpegError.slice(-500));
+            });
+            recordingStarted = true;
+            console.log('🎙️ [ACALL RECORD] Remote audio capture started:', callId);
+        };
+
+        call.on('connected', () => { void startRecording(); });
+        call.on('inbound_audio', pcm => {
+            if (!recordingStarted || finalizing || !recorder?.stdin?.writable) return;
+            try {
+                const chunk = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+                recorder.stdin.write(chunk);
+            } catch (error) {
+                console.log('[ACALL RECORD] PCM write failed:', error?.message || error);
+            }
+        });
+        call.on('ended', async reason => {
+            if (finalizing) return;
+            finalizing = true;
+            if (!recordingStarted || !recorder) {
+                console.log('[ACALL RECORD] No recording captured for call:', callId);
+                return;
+            }
+            try {
+                await new Promise(resolve => {
+                    recorder.once('close', resolve);
+                    if (!recorder.stdin.destroyed) recorder.stdin.end();
+                    else resolve();
+                });
+                if (!fs.existsSync(outputFile) || fs.statSync(outputFile).size < 256) {
+                    console.log('[ACALL RECORD] No usable inbound audio captured:', callId);
+                    return;
+                }
+                const ownerJid = sock.user?.id
+                    ? sock.user.id.split(':')[0].replace(/\\D/g, '') + '@s.whatsapp.net'
+                    : '';
+                if (!ownerJid) throw new Error('Could not resolve the connected bot inbox JID.');
+                await sock.sendMessage(ownerJid, {
+                    audio: { url: outputFile },
+                    mimetype: 'audio/ogg; codecs=opus',
+                    ptt: true
+                });
+                console.log('✅ [ACALL RECORD] Voice note delivered to bot inbox:', callId, '| reason:', reason || '');
+            } catch (error) {
+                console.log('[ACALL RECORD] Finalize/send failed:', error?.message || error);
+            } finally {
+                try { if (fs.existsSync(outputFile)) fs.unlinkSync(outputFile); } catch {}
+            }
+        });
+    }
+
     call.on('ended', reason => console.log(`📴 ${kind} call ended:`, reason || ''));
     call.on('error', error => console.error(`❌ ${kind} call error:`, error?.message || error));
     await armAutoHangup(call, prepared.file, `manual ${kind} ${callId}`);
@@ -1310,7 +1395,7 @@ ${texts.footer}`);
     for (const number of numbers) {
         try {
             await Promise.race([
-                dialPrepared(kind, number, prepared),
+                dialPrepared(kind, number, prepared, sock),
                 sleep(VOIP_SLOT_TIMEOUT_MS).then(() => { throw new Error('Call slot wait timed out after 30s'); }),
             ]);
             lines.push(`✅ +${number} — ringing`);
