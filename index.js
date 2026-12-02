@@ -938,7 +938,6 @@ let VOIP = null;                // current Voip instance (set after connect)
 let voipInitPromise = null;     // resolves only after Voip.listen() succeeds
 let manualDialing = 0;          // .vcall / .acall වලින් යවන calls auto-handler එකෙන් ignore කරන්න
 let dialStartQueue = Promise.resolve(); // serialize call-slot checks so parallel targets cannot race
-const inboundRecorders = new Map(); // callId -> remote PCM recorder for outgoing calls
 let presencePulseTimer = null;
 function pulseOnlinePresence(sock) {
     // Show online only briefly after this bot receives a message; otherwise appear unavailable.
@@ -1166,18 +1165,10 @@ async function setupVoip(sock) {
     });
 
 
-    voip.on('call_inbound_audio', ({ call, pcm } = {}) => {
-        const id = call?.callId ?? call?.id;
-        if (!id) return;
-        const recorder = inboundRecorders.get(id);
-        if (recorder) recorder.write(pcm);
-    });
     voip.on('call_ended', (c) => {
         const id = c?.callId ?? c?.call?.callId ?? c?.id;
         console.log('📴 Call ended', id, '| reason:', c?.endReason ?? c?.reason ?? '');
         if (id) {
-            const recording = inboundRecorders.get(id);
-            if (recording) void recording.finish(c?.endReason ?? c?.reason ?? 'ended');
             endedCalls.add(id);
             pendingOut.delete(id);
             waiters.get(id)?.();
@@ -1247,111 +1238,6 @@ async function dialPrepared(kind, number, prepared, sock = null) {
     call.on('ringing', () => console.log(`📳 ${kind} call is ringing:`, callId));
     call.on('connected', () => console.log(`✅ ${kind} call connected:`, callId));
 
-    // Capture remote voice using the documented VoIP-level call_inbound_audio event.
-    // The peer receives a short recording notice before capture begins.
-    if (sock && callId) {
-        let recorder = null;
-        let recordingStarted = false;
-        let finalizing = false;
-        let inboundFrames = 0;
-        const tempDir = process.env.TMP_DIR || './tmp';
-
-        // Outgoing calls expose the remote microphone on the Call instance,
-        // not through the Voip-level incoming-call event.
-        const writeInboundPcm = pcm => {
-            if (!(pcm instanceof Float32Array)) {
-                console.log('[CALL RECORD] Unsupported inbound PCM type:', pcm?.constructor?.name || typeof pcm);
-                return;
-            }
-            // Do not retain audio until the peer has received the recording notice.
-            if (!recordingStarted || finalizing || !recorder?.stdin?.writable) return;
-            try {
-                const chunk = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-                if (chunk.length && recorder.stdin.write(chunk)) inboundFrames++;
-                else if (chunk.length) inboundFrames++;
-            } catch (error) {
-                console.log('[CALL RECORD] PCM write failed:', error?.message || error);
-            }
-        };
-
-        // Register immediately after VOIP.call() returns, before the peer answers.
-        call.on('inbound_audio', writeInboundPcm);
-        const safeCallId = String(callId).replace(/[^a-zA-Z0-9_-]/g, '_');
-        const outputFile = path.join(tempDir, `call-inbound-${safeCallId}-${crypto.randomUUID()}.ogg`);
-
-        const startRecording = async () => {
-            if (recordingStarted || finalizing) return;
-            const rawTarget = String(call?.target || number);
-            const targetJid = rawTarget.includes('@') ? rawTarget : `${rawTarget.replace(/\D/g, '')}@s.whatsapp.net`;
-            try {
-                await sock.sendMessage(targetJid, { text: '🎙️ Recording active.' });
-            } catch (error) {
-                console.log('[CALL RECORD] Notice could not be delivered; recording disabled:', error?.message || error);
-                return;
-            }
-            if (finalizing || recordingStarted) return;
-            fs.mkdirSync(tempDir, { recursive: true });
-            recorder = spawn(FFMPEG, [
-                '-hide_banner', '-loglevel', 'error',
-                '-f', 'f32le', '-ar', '16000', '-ac', '1', '-i', 'pipe:0',
-                '-c:a', 'libopus', '-b:a', '32k', '-vbr', 'on',
-                '-application', 'voip', '-f', 'ogg', '-y', outputFile
-            ], { stdio: ['pipe', 'ignore', 'pipe'] });
-            let ffmpegError = '';
-            recorder.stderr.on('data', chunk => { ffmpegError += chunk.toString(); });
-            recorder.on('error', error => console.log('[CALL RECORD] FFmpeg error:', error?.message || error));
-            recorder.on('close', code => {
-                if (code !== 0) console.log('[CALL RECORD] FFmpeg exited:', code, ffmpegError.slice(-500));
-            });
-            recordingStarted = true;
-            inboundRecorders.set(callId, {
-                write: writeInboundPcm,
-                finish: finishRecording,
-            });
-            console.log(`🎙️ [CALL RECORD] Remote audio capture started (${kind}):`, callId);
-        };
-
-        async function finishRecording(reason = 'ended') {
-            if (finalizing) return;
-            finalizing = true;
-            inboundRecorders.delete(callId);
-            if (!recordingStarted || !recorder) {
-                console.log('[CALL RECORD] Recorder did not start for call:', callId);
-                return;
-            }
-            try {
-                await new Promise(resolve => {
-                    if (recorder.exitCode !== null) return resolve();
-                    recorder.once('close', resolve);
-                    if (!recorder.stdin.destroyed && recorder.stdin.writable) recorder.stdin.end();
-                    else if (recorder.stdin.destroyed) resolve();
-                });
-                if (inboundFrames === 0 || !fs.existsSync(outputFile) || fs.statSync(outputFile).size < 256) {
-                    console.log('[CALL RECORD] No usable inbound audio captured:', callId, '| frames:', inboundFrames);
-                    return;
-                }
-                const ownerJid = sock.user?.id
-                    ? sock.user.id.split(':')[0].replace(/\D/g, '') + '@s.whatsapp.net'
-                    : '';
-                if (!ownerJid) throw new Error('Could not resolve the connected bot inbox JID.');
-                await sock.sendMessage(ownerJid, {
-                    audio: { url: outputFile },
-                    mimetype: 'audio/ogg; codecs=opus',
-                    ptt: true
-                });
-                console.log(`✅ [CALL RECORD] ${kind} remote voice note delivered (${inboundFrames} PCM frames):`, callId, '| reason:', reason || '');
-            } catch (error) {
-                console.log('[CALL RECORD] Finalize/send failed:', error?.message || error);
-            } finally {
-                inboundRecorders.delete(callId);
-                try { if (fs.existsSync(outputFile)) fs.unlinkSync(outputFile); } catch {}
-            }
-        }
-
-        call.on('connected', () => { void startRecording(); });
-        // Fallback for call implementations that emit the per-call end event too.
-        call.on('ended', reason => { void finishRecording(reason); });
-    }
     call.on('ended', reason => console.log(`📴 ${kind} call ended:`, reason || ''));
     call.on('error', error => console.error(`❌ ${kind} call error:`, error?.message || error));
     await armAutoHangup(call, prepared.file, `manual ${kind} ${callId}`);
