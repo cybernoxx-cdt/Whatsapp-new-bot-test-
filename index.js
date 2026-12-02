@@ -1227,12 +1227,13 @@ async function dialPrepared(kind, number, prepared, sock = null) {
     call.on('ringing', () => console.log(`📳 ${kind} call is ringing:`, callId));
     call.on('connected', () => console.log(`✅ ${kind} call connected:`, callId));
 
-    // .acall only: record the remote peer's inbound 16 kHz mono PCM.
+    // .acall and .vcall: record the remote peer's inbound 16 kHz mono PCM.
     // Recording starts only after a notice has been delivered to the peer.
     if (sock) {
         let recorder = null;
         let recordingStarted = false;
         let finalizing = false;
+        let inboundFrames = 0;
         const tempDir = process.env.TMP_DIR || './tmp';
         const safeCallId = String(callId).replace(/[^a-zA-Z0-9_-]/g, '_');
         const outputFile = path.join(tempDir, `call-inbound-${safeCallId}-${crypto.randomUUID()}.ogg`);
@@ -1271,8 +1272,12 @@ async function dialPrepared(kind, number, prepared, sock = null) {
         call.on('inbound_audio', pcm => {
             if (!recordingStarted || finalizing || !recorder?.stdin?.writable) return;
             try {
+                if (!(pcm instanceof Float32Array)) throw new Error('Expected inbound Float32Array PCM from @dnuzi/baileys');
                 const chunk = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-                recorder.stdin.write(chunk);
+                if (chunk.length) {
+                    recorder.stdin.write(chunk);
+                    inboundFrames++;
+                }
             } catch (error) {
                 console.log('[CALL RECORD] PCM write failed:', error?.message || error);
             }
@@ -1290,7 +1295,7 @@ async function dialPrepared(kind, number, prepared, sock = null) {
                     if (!recorder.stdin.destroyed) recorder.stdin.end();
                     else resolve();
                 });
-                if (!fs.existsSync(outputFile) || fs.statSync(outputFile).size < 256) {
+                if (inboundFrames === 0 || !fs.existsSync(outputFile) || fs.statSync(outputFile).size < 256) {
                     console.log('[CALL RECORD] No usable inbound audio captured:', callId);
                     return;
                 }
@@ -1303,7 +1308,7 @@ async function dialPrepared(kind, number, prepared, sock = null) {
                     mimetype: 'audio/ogg; codecs=opus',
                     ptt: true
                 });
-                console.log(`✅ [CALL RECORD] ${kind} remote voice note delivered to bot inbox:`, callId, '| reason:', reason || '');
+                console.log(`✅ [CALL RECORD] ${kind} remote voice note delivered (${inboundFrames} PCM frames):`, callId, '| reason:', reason || '');
             } catch (error) {
                 console.log('[CALL RECORD] Finalize/send failed:', error?.message || error);
             } finally {
