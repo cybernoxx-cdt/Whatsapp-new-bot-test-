@@ -38,7 +38,7 @@ async function animatedWebp(buffer) {
   try {
     await fs.promises.writeFile(input, buffer);
     await new Promise((resolve, reject) => {
-      const p = spawn(ffmpeg, ['-y','-v','error','-i',input,'-t','8','-vf',"fps=15,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000",' -loop','0','-an','-vcodec','libwebp','-lossless','0','-q:v','70',output].filter(Boolean), { stdio:['ignore','ignore','pipe'] });
+      const p = spawn(ffmpeg, ['-y','-v','error','-i',input,'-t','8','-vf',"fps=15,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000",'-loop','0','-an','-vcodec','libwebp','-lossless','0','-q:v','70',output].filter(Boolean), { stdio:['ignore','ignore','pipe'] });
       let err=''; p.stderr.on('data',d=>{err+=d.toString();if(err.length>2000)err=err.slice(-2000);});
       p.on('error',reject); p.on('close',code=>code===0?resolve():reject(new Error('FFmpeg: '+err.slice(-300))));
     });
@@ -64,7 +64,7 @@ export default {
     if ((command === 'take' || command === 'rename' || command === 'stake') && !packName) return c.reply('Usage: .take <pack name>');
     try {
       await c.sock.sendMessage(c.jid,{react:{text:'⏳',key:c.m.key}});
-      const kind = media.type === 'videoMessage' ? 'video' : media.type === 'stickerMessage' ? 'image' : 'image';
+      const kind = media.type === 'videoMessage' ? 'video' : media.type === 'stickerMessage' ? 'sticker' : 'image';
       const buffer = await mediaBuffer(media.content, kind);
       const sticker = await makeSticker(buffer, media.type);
       await c.sock.sendMessage(c.jid,{sticker, mimetype:'image/webp', isAnimated: media.type === 'videoMessage'}, {quoted:c.m});
