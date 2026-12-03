@@ -1,0 +1,33 @@
+// GOD VOIP MD — Get another WhatsApp user's profile picture
+export default {
+  name: 'getpp',
+  aliases: ['profilepic', 'getprofile'],
+  desc: 'Get profile picture by phone number or replied/mentioned user',
+  category: 'owner',
+  ownerOnly: true,
+  async run({ sock, m, jid, args, text, reply, isOwner }) {
+    if (!isOwner) return reply('🔒 This command is only for the bot owner.');
+    const context = m.message?.extendedTextMessage?.contextInfo || {};
+    const mention = context.mentionedJid?.[0];
+    const quotedParticipant = context.participant;
+    const raw = String(text || args?.join(' ') || '').trim();
+    const number = (raw.match(/[0-9]{5,15}/)?.[0]) ||
+      String(mention || quotedParticipant || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+    if (!number || number.length < 5 || number.length > 15) return reply('🖼️ *GET PROFILE PICTURE*\n\nUsage: .getpp 947XXXXXXXX\nOr reply to a user with .getpp');
+    const target = number + '@s.whatsapp.net';
+    try {
+      const url = await sock.profilePictureUrl(target, 'image');
+      if (!/^https:\/\//i.test(String(url || ''))) throw new Error('No public profile picture URL.');
+      const response = await fetch(url, { signal: AbortSignal.timeout(20000), headers: { 'user-agent': 'GOD-VOIP-MD/1.0' } });
+      if (!response.ok) throw new Error('Profile image host HTTP ' + response.status);
+      const type = (response.headers.get('content-type') || '').toLowerCase();
+      if (!type.startsWith('image/')) throw new Error('Profile picture response is not an image.');
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (!buffer.length || buffer.length > 12 * 1024 * 1024) throw new Error('Invalid profile image size.');
+      await sock.sendMessage(jid, { image: buffer, caption: '🖼️ *PROFILE PICTURE*\n👤 +' + number + '\n✦ GOD VOIP MD' }, { quoted: m });
+      try { await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }); } catch {}
+    } catch (e) {
+      await reply('❌ Profile picture unavailable. User may have no picture or privacy restrictions.\n' + String(e?.message || '').slice(0, 140));
+    }
+  }
+};
