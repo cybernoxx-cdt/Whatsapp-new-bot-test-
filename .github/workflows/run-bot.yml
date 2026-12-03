@@ -84,7 +84,7 @@ jobs:
             echo "::warning::CINESUBZ_API_KEY is not set — .cz2 plugin will be unavailable until the GitHub Secret is added."
           fi
           if [ -z "$SASA_DEV_API_KEY" ]; then
-            echo "::warning::SASA_DEV_API_KEY is not set — .xnxx plugin will be unavailable until the GitHub Secret is added."
+            echo "::warning::SASA_DEV_API_KEY is not set — .xnxx and .video plugins will be unavailable until the GitHub Secret is added."
           fi
           echo "✅ Configuration validated"
 
