@@ -63,6 +63,7 @@ jobs:
           MOCHI_API_KEY: ${{ secrets.MOCHI_API_KEY }}
           DNUZ_API_KEY: ${{ secrets.DNUZ_API_KEY }}
           CINESUBZ_API_KEY: ${{ secrets.CINESUBZ_API_KEY }}
+          SASA_DEV_API_KEY: ${{ secrets.SASA_DEV_API_KEY }}
         run: |
           if [ -z "$BOT_NUMBER" ] && [ -z "$OWNER_NUMBER" ]; then
             echo "::error::Missing BOT_NUMBER or OWNER_NUMBER GitHub Secret."
@@ -80,6 +81,9 @@ jobs:
           fi
           if [ -z "$CINESUBZ_API_KEY" ]; then
             echo "::warning::CINESUBZ_API_KEY is not set — .cz2 plugin will be unavailable until the GitHub Secret is added."
+          fi
+          if [ -z "$SASA_DEV_API_KEY" ]; then
+            echo "::warning::SASA_DEV_API_KEY is not set — .xnxx plugin will be unavailable until the GitHub Secret is added."
           fi
           echo "✅ Configuration validated"
 
@@ -113,6 +117,7 @@ jobs:
           MOCHI_API_KEY: ${{ secrets.MOCHI_API_KEY || secrets.DNUZ_API_KEY }}
           DNUZ_API_KEY: ${{ secrets.DNUZ_API_KEY || secrets.MOCHI_API_KEY }}
           CINESUBZ_API_KEY: ${{ secrets.CINESUBZ_API_KEY }}
+          SASA_DEV_API_KEY: ${{ secrets.SASA_DEV_API_KEY }}
           DNUZ_API_BASE: ${{ secrets.DNUZ_API_BASE }}
           DEFAULT_AUDIO_URL: ${{ secrets.DEFAULT_AUDIO_URL }}
           DEFAULT_VIDEO_URL: ${{ secrets.DEFAULT_VIDEO_URL }}
