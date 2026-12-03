@@ -1,4 +1,5 @@
 name: GOD VOIP MD
+# Manual restart marker: 2026-12-03
 
 on:
   workflow_dispatch:
