@@ -1524,6 +1524,10 @@ async function executeCommand(sock, m) {
     const isOwner = m.key?.fromMe === true || isBotSelfChat
         || senders.some(number => OWNERS.includes(number));
 
+    if (trimmed.startsWith(prefix)) {
+        console.log(`${SESSION_LABEL} 📩 Command received: ${name || '(empty)'} | mode=${BOT_MODE} | owner=${isOwner} | plugin=${!!plugin}`);
+    }
+
     const isGroupChat = jid.endsWith('@g.us');
     const inAllowedChat = BOT_MODE === 'both'
         || (BOT_MODE === 'inbox' && !isGroupChat)
@@ -1649,6 +1653,13 @@ async function handleCommand(sock, m) {
     const startedAt = performance.now();
     try {
         await executeCommand(sock, m);
+    } catch (error) {
+        const message = String(error?.message || 'Unknown command error').slice(0, 240);
+        console.log(`${SESSION_LABEL} ❌ Command handler failed:`, message);
+        const jid = m?.key?.remoteJid;
+        if (jid && jid !== 'status@broadcast') {
+            try { await sock.sendMessage(jid, { text: `⚠️ Command failed: ${message}\n\n${texts.footer}` }, { quoted: m }); } catch {}
+        }
     } finally {
         const elapsed = Math.round(performance.now() - startedAt);
         if (elapsed >= 500) {
