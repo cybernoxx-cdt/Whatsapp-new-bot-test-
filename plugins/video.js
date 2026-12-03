@@ -54,21 +54,66 @@ async function sendMenu(c, s, body, rows, section, button) {
   if (current?.id === s.id) current.promptId = sent?.key?.id || null;
   return sent;
 }
-async function requestApi(url, quality) {
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function requestApi(url, quality, onRetry = async () => {}) {
   if (!API_KEY) throw new Error('SASA_DEV_API_KEY secret එක configure කරලා නැහැ.');
+  // Keep the exact same URL + quality parameters while SASA finishes its
+  // asynchronous conversion. Their API explicitly asks clients to retry ~15s later.
   const endpoint = new URL('/api/yt/mp4-dl', BASE);
   endpoint.searchParams.set('apikey', API_KEY);
   endpoint.searchParams.set('url', url);
   endpoint.searchParams.set('quality', quality);
   endpoint.searchParams.set('raw', '0');
-  const response = await fetch(endpoint, { headers: { accept: 'application/json', 'user-agent': 'GOD-VOIP-MD/1.0' }, signal: AbortSignal.timeout(60000), redirect: 'follow' });
-  const raw = await response.text();
-  let data; try { data = JSON.parse(raw); } catch { throw new Error('SASA API එකෙන් JSON response එකක් ලැබුණේ නැහැ (HTTP ' + response.status + ').'); }
-  if (!response.ok || data?.status !== true) throw new Error(clean(data?.message || data?.error || ('API HTTP ' + response.status), 220));
-  const result = data.result || {};
-  const download = safeUrl(result.download);
-  if (!download) throw new Error('API response එකේ valid result.download link එකක් නැහැ.');
-  return { title: clean(result.title || 'YouTube Video', 180), author: clean(result.author || 'Unknown', 80), quality: clean(result.quality || quality + 'p', 16), format: 'mp4', download: download.toString(), videoId: clean(result.videoId || '', 32) };
+  const maxAttempts = 8;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let response, raw, data;
+    try {
+      response = await fetch(endpoint, {
+        headers: { accept: 'application/json', 'user-agent': 'GOD-VOIP-MD/1.0' },
+        signal: AbortSignal.timeout(60000),
+        redirect: 'follow'
+      });
+      raw = await response.text();
+      try { data = JSON.parse(raw); }
+      catch {
+        if (response.ok) throw new Error('SASA API එකෙන් JSON response එකක් ලැබුණේ නැහැ.');
+        throw new Error('API HTTP ' + response.status);
+      }
+    } catch (error) {
+      if (attempt === maxAttempts) throw error;
+      const msg = clean(error?.message || '', 220);
+      if (/Still converting|retry the same request|conversion in progress/i.test(msg)) {
+        await onRetry(attempt, maxAttempts);
+        await wait(15000);
+        continue;
+      }
+      throw error;
+    }
+
+    const apiMessage = clean(data?.message || data?.error || data?.note || '', 220);
+    const stillConverting = /still converting|retry the same request|conversion (?:is )?in progress|please retry.*15/i.test(apiMessage);
+    if (stillConverting || [202, 425, 429, 503].includes(response.status) && !data?.result?.download) {
+      if (attempt === maxAttempts) throw new Error('SASA conversion තවම අවසන් නැහැ. ටික වේලාවකට පසු .video command එක නැවත උත්සාහ කරන්න.');
+      await onRetry(attempt, maxAttempts);
+      await wait(15000);
+      continue;
+    }
+    if (!response.ok || data?.status !== true) {
+      throw new Error(apiMessage || ('API HTTP ' + response.status));
+    }
+    const result = data.result || {};
+    const download = safeUrl(result.download);
+    if (!download) throw new Error('API response එකේ valid result.download link එකක් නැහැ.');
+    return {
+      title: clean(result.title || 'YouTube Video', 180),
+      author: clean(result.author || 'Unknown', 80),
+      quality: clean(result.quality || quality + 'p', 16),
+      format: 'mp4',
+      download: download.toString(),
+      videoId: clean(result.videoId || '', 32)
+    };
+  }
+  throw new Error('SASA conversion failed after retry attempts.');
 }
 async function downloadFile(url) {
   const response = await fetch(url, { headers: { accept: 'video/mp4,application/octet-stream,*/*', 'user-agent': 'Mozilla/5.0 GOD-VOIP-MD' }, redirect: 'follow', signal: AbortSignal.timeout(180000) });
@@ -148,7 +193,7 @@ export default {
       if (s.mode === 'quality') {
         const quality = [360, 480, 720, 1080][index];
         if (!quality) { await c.reply('Invalid quality selection.'); return true; }
-        const result = await requestApi(s.source, quality);
+        const result = await requestApi(s.source, quality, async (attempt, max) => {\n          await c.reply('⏳ *SASA API conversion තවමත් සිදුවෙමින් පවතී.*\\n' + attempt + '/' + (max - 1) + ' retry — තවත් තත්පර 15කින් නැවත පරීක්ෂා කරනවා.');\n        });
         const next = set(c, { mode: 'format', ...result });
         const rows = [
           { short: '🎬 Video', full: 'Send as playable WhatsApp MP4 video' },
