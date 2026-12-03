@@ -193,7 +193,9 @@ export default {
       if (s.mode === 'quality') {
         const quality = [360, 480, 720, 1080][index];
         if (!quality) { await c.reply('Invalid quality selection.'); return true; }
-        const result = await requestApi(s.source, quality, async (attempt, max) => {\n          await c.reply('⏳ *SASA API conversion තවමත් සිදුවෙමින් පවතී.*\\n' + attempt + '/' + (max - 1) + ' retry — තවත් තත්පර 15කින් නැවත පරීක්ෂා කරනවා.');\n        });
+        const result = await requestApi(s.source, quality, async (attempt, max) => {
+          await c.reply('⏳ *SASA API conversion තවමත් සිදුවෙමින් පවතී.*\\n' + attempt + '/' + (max - 1) + ' retry — තවත් තත්පර 15කින් නැවත පරීක්ෂා කරනවා.');
+        });
         const next = set(c, { mode: 'format', ...result });
         const rows = [
           { short: '🎬 Video', full: 'Send as playable WhatsApp MP4 video' },
