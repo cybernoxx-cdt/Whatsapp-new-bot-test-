@@ -1520,7 +1520,7 @@ async function executeCommand(sock, m) {
         || ownJids.has(alternateChatJid)
         || (!!chatJid && ownNumbers.has(clean(chatJid.split('@')[0])));
 
-    const isOwner = !!m.key.fromMe || isBotSelfChat
+    const isOwner = m.key?.fromMe === true || isBotSelfChat
         || senders.some(number => OWNERS.includes(number));
 
     const isGroupChat = jid.endsWith('@g.us');
@@ -1561,8 +1561,12 @@ async function executeCommand(sock, m) {
     // had a chance to reach active plugins. Numeric selections are not commands.
     if (!plugin && !isCall && !isMenu && !isPing && !isVcall && !isAcall && !isSelf && !isPublic && !isMode) return;
 
-    // Self mode: silently ignore non-owner commands.
-    if (!inAllowedChat || (BOT_MODE === 'self' && !isOwner)) return;
+    // Self mode: silently ignore non-owner commands. Keep a compact diagnostic
+    // for prefixed commands so a missing reply can be traced to mode/owner gates.
+    if (!inAllowedChat || (BOT_MODE === 'self' && !isOwner)) {
+        console.log(`${SESSION_LABEL} 🔒 Command ignored by access mode (mode=${BOT_MODE}, owner=${isOwner}, group=${isGroupChat})`);
+        return;
+    }
 
     const publicAllowed = BOT_MODE !== 'self'
         && ((plugin && !plugin.ownerOnly) || isMenu || isPing || (isCall && arg !== 'on' && arg !== 'off'));
@@ -1796,6 +1800,7 @@ async function start() {
             pairRequested = false;
             pairAttempts = 0;
             console.log(`${SESSION_LABEL} ✅ Connected: ${sock.user?.id || 'WhatsApp account'}`);
+            console.log('BOT_STATE=whatsapp_connected');
             if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
             await sock.sendPresenceUpdate('unavailable').catch(() => {});
             await saveSession();
@@ -1840,6 +1845,7 @@ async function start() {
         }
 
         if (connection === 'close') {
+            console.log('BOT_STATE=reconnecting');
             // Detach and shut down the old VoIP engine so its calls/slots/listeners
             // cannot leak into the next WhatsApp socket after reconnect.
             const staleVoip = VOIP;
