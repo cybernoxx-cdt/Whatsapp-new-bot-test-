@@ -242,7 +242,7 @@ function posterFrom(item) {
 }
 async function promptWithButtons(c, text, labels = [], cards = [], options = {}) {
   const session = getSession(c), id = session?.id;
-  const sections = Array.isArray(options.sections) ? options.sections.map(section => ({ title: clean(section.title, 40), rows: (section.rows || []).slice(0, 10).map(row => ({ id: row.id, title: clean(row.title, 24), description: clean(row.description || '', 72) })) })).filter(section => section.rows.length) : [];
+  const sections = Array.isArray(options.sections) ? options.sections.map(section => ({ title: clean(section.title, 40), rows: (section.rows || []).slice(0, 10).map((row, index) => ({ id: row.id, title: clean(String(index + 1) + '. Select', 24), description: clean([row.title, row.description].filter(Boolean).join(' • '), 72) })) })).filter(section => section.rows.length) : [];
   const rows = labels.slice(0, 10).map((label, index) => {
     const value = String(label).replace(/^\d+\.\s*/, ''), parts = value.split(' — ');
     return { id: 'cz2:' + id + ':' + (index + 1), title: clean((index + 1) + '. ' + parts[0], 24), description: clean(parts.slice(1).join(' — ') || value, 72) };
