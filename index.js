@@ -86,7 +86,8 @@ const configuredCallLimit = Number(process.env.CALL_LIMIT || config.voip?.maxCon
 const MAX_CONCURRENT_CALLS = Math.min(50, Math.max(1, Math.floor(configuredCallLimit) || 1));
 const clean = (n) => String(n).replace(/[^0-9]/g, '');
 const NUMBER = clean(config.number);
-const OWNERS = [...new Set([NUMBER, ...config.owners.map(clean), clean(process.env.OWNER_NUMBER || '')].filter(Boolean))];
+const OWNER_NUMBER_LIST = String(process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || '').split(/[ ,;]+/).map(clean).filter(Boolean);
+const OWNERS = [...new Set([NUMBER, ...(config.owners || []).map(clean), ...OWNER_NUMBER_LIST].filter(Boolean))];
 const MONGODB_URI = config.mongodbUri;
 const SESSION_KEY = config.sessionKey;
 const AUDIO_URL = String(config.audioUrl || '').trim();
@@ -1572,8 +1573,10 @@ async function executeCommand(sock, m) {
 
     // Self mode: silently ignore non-owner commands. Keep a compact diagnostic
     // for prefixed commands so a missing reply can be traced to mode/owner gates.
-    if (!inAllowedChat || (BOT_MODE === 'self' && !isOwner)) {
-        console.log(`${SESSION_LABEL} 🔒 Command ignored by access mode (mode=${BOT_MODE}, owner=${isOwner}, group=${isGroupChat})`);
+    // The configured owner is allowed to control EVERY session regardless
+    // of its self/inbox/group mode. Mode restrictions apply to non-owners only.
+    if (!isOwner && (!inAllowedChat || BOT_MODE === 'self')) {
+        console.log(`${SESSION_LABEL} 🔒 Command blocked (mode=${BOT_MODE}, owner=false, group=${isGroupChat})`);
         return;
     }
 
@@ -1817,7 +1820,6 @@ async function start() {
             pairAttempts = 0;
             console.log(`${SESSION_LABEL} ✅ Connected: ${sock.user?.id || 'WhatsApp account'}`);
             console.log('BOT_STATE=whatsapp_connected');
-            console.log('BOT_STATE=whatsapp_connected');
             if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
             await sock.sendPresenceUpdate('unavailable').catch(() => {});
             await saveSession();
@@ -1862,7 +1864,6 @@ async function start() {
         }
 
         if (connection === 'close') {
-            console.log('BOT_STATE=reconnecting');
             console.log('BOT_STATE=reconnecting');
             // Detach and shut down the old VoIP engine so its calls/slots/listeners
             // cannot leak into the next WhatsApp socket after reconnect.
