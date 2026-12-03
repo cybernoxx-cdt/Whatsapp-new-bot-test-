@@ -906,7 +906,10 @@ async function saveSession() {
         );
         lastSavedDigest = digest;
         lastSaveAt = Date.now();
-        console.log('💾 Session saved to MongoDB');
+        if (Date.now() - lastSaveLogAt >= 60000) {
+            console.log('💾 Session saved to MongoDB');
+            lastSaveLogAt = Date.now();
+        }
     } catch (e) {
         console.log('Session save error:', e.message);
     } finally {
@@ -918,6 +921,7 @@ let saveTimer;
 let saveInFlight = false;
 let lastSavedDigest = '';
 let lastSaveAt = 0;
+let lastSaveLogAt = 0;
 const debouncedSave = () => {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveSession, 15000);
