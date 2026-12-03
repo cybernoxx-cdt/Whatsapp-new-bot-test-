@@ -125,8 +125,11 @@ function launch(session) {
                 authReason = /Logged out|loggedOut|statusCode.?401/i.test(line) ? 'WhatsApp logged this device out' : 'Session credentials are invalid or unavailable';
                 status.set(session.index, 'logged_out');
             }
-            if (/\bConnected:/i.test(line)) status.set(session.index, 'connected');
-            if (/VoIP listening/i.test(line)) status.set(session.index, 'online');
+            if (line.includes('BOT_STATE=whatsapp_connected')) status.set(session.index, 'connected');
+            else if (line.includes('BOT_STATE=online')) status.set(session.index, 'online');
+            else if (line.includes('BOT_STATE=reconnecting')) status.set(session.index, 'reconnecting');
+            else if (/\bConnected:/i.test(line)) status.set(session.index, 'connected');
+            else if (/VoIP listening/i.test(line)) status.set(session.index, 'online');
             if (/connection.*close|logged out|invalid.*session|No usable auth/i.test(line)) {
                 if (status.get(session.index) !== 'online') status.set(session.index, 'reconnecting');
             }
