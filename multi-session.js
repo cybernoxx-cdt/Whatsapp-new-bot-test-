@@ -146,6 +146,7 @@ function launch(session) {
             status.set(session.index, 'logged_out');
             terminalReason.set(session.index, authReason);
             logSession(session.index, '⛔ Restart disabled: ' + authReason + '. Replace ' + (session.index === 1 ? 'SESSION_ID' : 'SESSION_ID_' + (session.index - 1)) + ' with a freshly linked session export.');
+            reportStatus();
             return;
         }
         const uptime = Date.now() - (startedAt.get(session.index) || Date.now());
@@ -158,11 +159,19 @@ function launch(session) {
     });
 }
 
+let lastReportedSummary = '';
 function reportStatus() {
     const counts = { starting: 0, connected: 0, online: 0, reconnecting: 0, stopped: 0, logged_out: 0 };
     for (const value of status.values()) counts[value] = (counts[value] || 0) + 1;
-    console.log(`📊 Sessions: ${sessions.length} configured | ${counts.online} VoIP-ready | ${counts.connected} WhatsApp-connected | ${counts.reconnecting} reconnecting | ${counts.starting} starting | ${counts.logged_out} logged-out/invalid | ${counts.stopped} stopped`);
-    for (const [index, reason] of terminalReason) logSession(index, 'Action required: ' + reason);
+    // A worker reaches `online` only after WhatsApp's `Connected` event and
+    // successful VoIP initialization. Count it in BOTH cumulative readiness
+    // totals; the old mutually-exclusive counter incorrectly showed 0 connected.
+    const whatsappConnected = counts.connected + counts.online;
+    const summary = `📊 Sessions: ${sessions.length} configured | ${counts.online} VoIP-ready | ${whatsappConnected} WhatsApp-connected | ${counts.reconnecting} reconnecting | ${counts.starting} starting | ${counts.logged_out} logged-out/invalid | ${counts.stopped} stopped`;
+    if (summary !== lastReportedSummary) {
+        console.log(summary);
+        lastReportedSummary = summary;
+    }
 }
 const statusTimer = setInterval(reportStatus, 60000);
 statusTimer.unref();
