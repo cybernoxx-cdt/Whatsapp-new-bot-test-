@@ -140,8 +140,8 @@ function safeXnxxPage(value) {
 async function downloadMedia(url) {
   const safe = safeHttps(url);
   if (!safe) throw new Error('Download URL එක valid HTTPS link එකක් නොවේ.');
-  const parsed = new URL(safe);
-  if (parsed.hostname !== 'sasa-dev-api.xyz') throw new Error('Download host එක API domain එක නොවේ.');
+  // low/high may point directly to a CDN; saveLow/saveHigh start on SASA DEV and redirect to a media host.
+  // Accept HTTPS URLs from the API response and follow HTTPS redirects instead of requiring one hostname.
   const response = await fetch(safe, {
     headers: { accept: 'video/mp4, application/octet-stream, */*', 'user-agent': 'GOD-VOIP-MD/1.0' },
     redirect: 'follow',
