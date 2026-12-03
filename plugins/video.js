@@ -63,7 +63,7 @@ async function requestApi(url, quality, onRetry = async () => {}) {
   endpoint.searchParams.set('apikey', API_KEY);
   endpoint.searchParams.set('url', url);
   endpoint.searchParams.set('quality', quality);
-  endpoint.searchParams.set('raw', '0');
+  endpoint.searchParams.set('raw', '3');
   const maxAttempts = 8;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let response, raw, data;
