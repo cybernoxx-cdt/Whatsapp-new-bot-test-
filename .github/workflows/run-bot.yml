@@ -121,6 +121,7 @@ jobs:
         run: |
           echo "GOD VOIP MD starting with workflow-level crash recovery"
 
+          # Full runner restart: this workflow replaces any older runner for this session group.
           # Restart the Node.js bot whenever it exits unexpectedly.
           # GitHub Actions still enforces the job's 350-minute maximum runtime.
           delay=5
