@@ -440,6 +440,7 @@ const dbOn = () => mongoose.connection.readyState === 1;
 let CALL_ON = config.autoCallDefault;
 let BOT_MODE = 'self';
 let ACTIVE_SOCKET = null;
+let connectNoticeSent = false;
 const DEFAULT_CONNECT_IMAGE = 'https://file.dnuz.top/w2cqgb.jpeg';
 const DEFAULT_MENU_IMAGE = 'https://file.dnuz.top/4bo96s.jpg';
 let CONNECT_IMAGE_URL = DEFAULT_CONNECT_IMAGE;
@@ -1809,7 +1810,6 @@ async function start() {
     });
 
     let voipReady = false;
-    let connectNoticeSent = false;
     sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
         // Ignore late events from a socket replaced during reconnect.
         if (ACTIVE_SOCKET !== sock || generation !== socketGeneration) return;
@@ -1823,30 +1823,33 @@ async function start() {
             if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
             await sock.sendPresenceUpdate('unavailable').catch(() => {});
             await saveSession();
-            // Send one compact connection card to this WhatsApp session's own inbox.
+            // Send one connection card to the configured owner, not to the bot's own number.
+            // Keep the process-level guard so socket reconnects do not spam the owner.
             if (!connectNoticeSent) {
-                connectNoticeSent = true;
-                const sessionInbox = sock.user?.id
-                    ? sock.user.id.split(':')[0].replace(/\D/g, '') + '@s.whatsapp.net'
-                    : '';
-                if (sessionInbox) {
-                    const connectCaption = `╭━━━〔 𝗚𝖮𝖣 𝗩𝖮𝖨𝖯 𝗠𝖣 〕━━━╮
+                const noticeTargets = [...new Set([
+                    ...OWNER_NUMBER_LIST,
+                    ...(config.owners || []).map(clean),
+                ].filter(Boolean))];
+                const connectCaption = `╭━━━〔 𝗚𝖮𝖣 𝗩𝖮𝖨𝖯 𝗠𝖣 〕━━━╮
 ┃
 ┃  ✨ *CONNECTED SUCCESSFULLY*
 ┃  🟢 Status  : *ONLINE*
 ┃  ⚙️ Mode    : *${BOT_MODE.toUpperCase()}*
-┃  🔐 Session : *ACTIVE*
+┃  🔐 Session : *${SESSION_LABEL.replace(/[\[\]]/g, '')}*
 ┃
 ╰━━━━━━━━━━━━━━━━━━━━━━╯
 
           _POWERED BY GOD VOIP MD_`;
+                for (const number of noticeTargets) {
                     try {
-                        await sock.sendMessage(sessionInbox, {
-                            image: { url: 'https://file.dnuz.top/w2cqgb.jpeg' },
+                        await sock.sendMessage(number + '@s.whatsapp.net', {
+                            image: { url: CONNECT_IMAGE_URL },
                             caption: connectCaption,
                         });
+                        connectNoticeSent = true;
+                        break;
                     } catch (e) {
-                        console.log('Connect inbox message failed:', e.message);
+                        console.log('Connect notice delivery failed:', e.message);
                     }
                 }
             }
@@ -1864,6 +1867,9 @@ async function start() {
         }
 
         if (connection === 'close') {
+            const closeCode = lastDisconnect?.error?.output?.statusCode ?? lastDisconnect?.error?.statusCode ?? 'unknown';
+            const closeReason = String(lastDisconnect?.error?.message || 'socket closed').slice(0, 140);
+            console.log(`${SESSION_LABEL} 🔌 Connection closed (code=${closeCode}, reason=${closeReason})`);
             console.log('BOT_STATE=reconnecting');
             // Detach and shut down the old VoIP engine so its calls/slots/listeners
             // cannot leak into the next WhatsApp socket after reconnect.
