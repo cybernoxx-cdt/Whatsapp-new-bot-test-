@@ -66,7 +66,7 @@ export default {
       await c.sock.sendMessage(c.jid,{react:{text:'⏳',key:c.m.key}});
       const kind = media.type === 'videoMessage' ? 'video' : media.type === 'stickerMessage' ? 'sticker' : 'image';
       const buffer = await mediaBuffer(media.content, kind);
-      const sticker = await makeSticker(buffer, media.type);
+      const sticker = await makeSticker(buffer, media.type, packName);
       await c.sock.sendMessage(c.jid,{sticker, mimetype:'image/webp', isAnimated: media.type === 'videoMessage'}, {quoted:c.m});
       try { await c.sock.sendMessage(c.jid,{react:{text:'✅',key:c.m.key}}); } catch {}
     } catch(e) { await c.reply('❌ Sticker failed: '+clean(e?.message || 'Unknown error',180)); }
