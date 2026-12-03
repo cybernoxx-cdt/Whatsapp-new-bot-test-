@@ -1124,6 +1124,7 @@ async function setupVoip(sock) {
     await voip.listen();
     VOIP = voip;
     console.log(`${SESSION_LABEL} 📡 VoIP listening`);
+    console.log('BOT_STATE=online');
 
     // Do not eagerly fetch config URLs: a stale/protected URL should not
     // spam HTTP 403 at every reconnect. Selected media is prepared on demand.
@@ -1801,6 +1802,7 @@ async function start() {
             pairAttempts = 0;
             console.log(`${SESSION_LABEL} ✅ Connected: ${sock.user?.id || 'WhatsApp account'}`);
             console.log('BOT_STATE=whatsapp_connected');
+            console.log('BOT_STATE=whatsapp_connected');
             if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
             await sock.sendPresenceUpdate('unavailable').catch(() => {});
             await saveSession();
@@ -1845,6 +1847,7 @@ async function start() {
         }
 
         if (connection === 'close') {
+            console.log('BOT_STATE=reconnecting');
             console.log('BOT_STATE=reconnecting');
             // Detach and shut down the old VoIP engine so its calls/slots/listeners
             // cannot leak into the next WhatsApp socket after reconnect.
