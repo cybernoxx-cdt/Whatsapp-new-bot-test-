@@ -1828,7 +1828,7 @@ async function start() {
             // Keep the process-level guard so reconnects do not send duplicate cards.
             if (!connectNoticeSent) {
                 const rawSelfJid = sock.user?.id || sock.user?.jid || '';
-                const selfJid = String(rawSelfJid).replace(/:\\d+(?=@)/, '');
+                const selfJid = String(rawSelfJid).replace(/:[0-9]+(?=@)/, '');
                 if (selfJid && selfJid.includes('@')) {
                     const accountNumber = selfJid.split('@')[0].replace(/[^0-9]/g, '');
                     const connectCaption = `╭━━━〔 ✦ GOD VOIP MD ✦ 〕━━━╮
