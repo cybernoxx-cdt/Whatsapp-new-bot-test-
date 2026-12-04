@@ -16,7 +16,10 @@ const MAX_SEC = 25, MAX_AUDIO_SEC = 25, SESSION_SEC = 60, MAX_BYTES = 80 * 1024 
 const DEFAULT_PACK = 'SHAVIYA XMD';
 const STICKER_AUTHOR = '𝑺𝒉𝒂𝒗𝒊𝒚𝒂 𝑿𝑴𝑫 🥷';
 const sessions = globalThis.__godVoipAudioStickerSessions ||= new Map();
-const SCALE = 'scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000,setsar=1';
+// Normalize every source into WhatsApp's standard 512x512 sticker canvas.
+// Fit/contain preserves the complete 9:16 or 16:9 frame; transparent padding fills the unused area.
+const STICKER_SIZE = 512;
+const SCALE = `scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=${STICKER_SIZE}:${STICKER_SIZE}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,setsar=1`;
 
 function sessionKey(ctx) {
     const m = ctx.m || {};
@@ -106,7 +109,23 @@ async function videoWebp(buffer) {
     return data;
 }
 async function imageWebp(buffer) {
-    return ffmpeg(buffer,'img','webp',['-vf',SCALE,'-frames:v','1','-c:v','libwebp','-lossless','0','-q:v','80','-an']);
+    return ffmpeg(buffer,'bin','webp',['-vf',SCALE,'-frames:v','1','-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','80','-an']);
+}
+async function stickerWebp(buffer, animated) {
+    const args = ['-vf', (animated ? 'fps=15,' : '') + SCALE];
+    if (animated) args.push('-t',String(MAX_SEC),'-vsync','0','-loop','0');
+    else args.push('-frames:v','1');
+    args.push('-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','75','-an');
+    let data;
+    for (const q of [75,60,45,30]) {
+        const tuned = [...args];
+        const qi = tuned.indexOf('-q:v');
+        if (qi >= 0) tuned[qi+1] = String(q);
+        data = await ffmpeg(buffer,'webp','webp',tuned);
+        if (data.length <= 880 * 1024) break;
+    }
+    if (data.length > 1024 * 1024) throw new Error('Sticker is larger than WhatsApp upload limit after optimization.');
+    return data;
 }
 function exifData(pack, author) {
     const json = Buffer.from(JSON.stringify({
@@ -136,10 +155,11 @@ function addExif(webp, exif) {
     const head = Buffer.alloc(8); head.write('RIFF',0,4,'ascii'); head.writeUInt32LE(body.length,4);
     return Buffer.concat([head,body]);
 }
-async function makeSticker(buffer, kind, pack, author) {
+async function makeSticker(buffer, kind, pack, author, animated = false) {
     let data = buffer;
     if (kind === 'video') data = await videoWebp(buffer);
     else if (kind === 'image') data = await imageWebp(buffer);
+    else if (kind === 'sticker') data = await stickerWebp(buffer, animated);
     return addExif(data,exifData(pack,author));
 }
 async function makeAudio(sock, buffer, ext, seconds) {
@@ -287,7 +307,7 @@ export default {
             // Keep the requested creator credit on every generated audio sticker.
             const author=STICKER_AUTHOR;
             const buffer=await download(ctx,media);
-            const sticker=await makeSticker(buffer,media.kind,pack,author);
+            const sticker=await makeSticker(buffer,media.kind,pack,author,media.animated);
             const animated=media.kind==='video' || (media.kind==='sticker' && media.animated);
             if (media.kind==='video') {
                 try {
