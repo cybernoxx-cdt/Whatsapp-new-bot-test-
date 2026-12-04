@@ -16,10 +16,14 @@ const MAX_SEC = 25, MAX_AUDIO_SEC = 25, SESSION_SEC = 60, MAX_BYTES = 80 * 1024 
 const DEFAULT_PACK = 'SHAVIYA XMD';
 const STICKER_AUTHOR = '𝑺𝒉𝒂𝒗𝒊𝒚𝒂 𝑿𝑴𝑫 🥷';
 const sessions = globalThis.__godVoipAudioStickerSessions ||= new Map();
-// Normalize every source into WhatsApp's standard 512x512 sticker canvas.
-// Fit/contain preserves the complete 9:16 or 16:9 frame; transparent padding fills the unused area.
+// Every input becomes a visibly square 512x512 sticker.
+// The full original frame stays centered and uncropped; blurred edge-fill makes
+// transparent letterboxing visible as a full square tile in WhatsApp's sticker UI.
 const STICKER_SIZE = 512;
-const SCALE = `scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=${STICKER_SIZE}:${STICKER_SIZE}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,setsar=1`;
+function squareFilter(fps = null) {
+    const rate = fps ? `fps=${fps},` : '';
+    return `[0:v]${rate}split=2[bg][fg];[bg]scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=increase:flags=lanczos,crop=${STICKER_SIZE}:${STICKER_SIZE},boxblur=20:10[bg2];[fg]scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[fg2];[bg2][fg2]overlay=(W-w)/2:(H-h)/2,format=rgba,setsar=1[out]`;
+}
 
 function sessionKey(ctx) {
     const m = ctx.m || {};
@@ -101,7 +105,7 @@ async function ffmpeg(buffer, inExt, outExt, args) {
 async function videoWebp(buffer) {
     let data;
     for (const [fps,q] of [[10,50],[8,36],[6,24],[5,16]]) {
-        data = await ffmpeg(buffer,'mp4','webp',['-t',String(MAX_SEC),'-vf','fps='+fps+','+SCALE,
+        data = await ffmpeg(buffer,'mp4','webp',['-t',String(MAX_SEC),'-filter_complex',squareFilter(fps),'-map','[out]',
             '-c:v','libwebp','-lossless','0','-compression_level','6','-q:v',String(q),'-loop','0','-preset','picture','-an','-vsync','0']);
         if (data.length <= 880 * 1024) break;
     }
@@ -109,10 +113,10 @@ async function videoWebp(buffer) {
     return data;
 }
 async function imageWebp(buffer) {
-    return ffmpeg(buffer,'bin','webp',['-vf',SCALE,'-frames:v','1','-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','80','-an']);
+    return ffmpeg(buffer,'bin','webp',['-filter_complex',squareFilter(),'-map','[out]','-frames:v','1','-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','80','-an']);
 }
 async function stickerWebp(buffer, animated) {
-    const args = ['-vf', (animated ? 'fps=15,' : '') + SCALE];
+    const args = ['-filter_complex', squareFilter(animated ? 15 : null), '-map', '[out]'];
     if (animated) args.push('-t',String(MAX_SEC),'-vsync','0','-loop','0');
     else args.push('-frames:v','1');
     args.push('-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','75','-an');
