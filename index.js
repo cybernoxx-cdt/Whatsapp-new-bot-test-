@@ -1823,34 +1823,37 @@ async function start() {
             if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
             await sock.sendPresenceUpdate('unavailable').catch(() => {});
             await saveSession();
-            // Send one connection card to the configured owner, not to the bot's own number.
-            // Keep the process-level guard so socket reconnects do not spam the owner.
+            // Send the connection card to this connected WhatsApp account's own inbox.
+            // Never route this notification to configured owner numbers.
+            // Keep the process-level guard so reconnects do not send duplicate cards.
             if (!connectNoticeSent) {
-                const noticeTargets = [...new Set([
-                    ...OWNER_NUMBER_LIST,
-                    ...(config.owners || []).map(clean),
-                ].filter(Boolean))];
-                const connectCaption = `╭━━━〔 𝗚𝖮𝖣 𝗩𝖮𝖨𝖯 𝗠𝖣 〕━━━╮
+                const rawSelfJid = sock.user?.id || sock.user?.jid || '';
+                const selfJid = String(rawSelfJid).replace(/:\\d+(?=@)/, '');
+                if (selfJid && selfJid.includes('@')) {
+                    const accountNumber = selfJid.split('@')[0].replace(/[^0-9]/g, '');
+                    const connectCaption = `╭━━━〔 ✦ GOD VOIP MD ✦ 〕━━━╮
 ┃
-┃  ✨ *CONNECTED SUCCESSFULLY*
-┃  🟢 Status  : *ONLINE*
-┃  ⚙️ Mode    : *${BOT_MODE.toUpperCase()}*
-┃  🔐 Session : *${SESSION_LABEL.replace(/[\[\]]/g, '')}*
+┃  ✨ 𝗖𝗢𝗡𝗡𝗘𝗖𝗧𝗘𝗗 𝗦𝗨𝗖𝗖𝗘𝗦𝗦𝗙𝗨𝗟𝗟𝗬
 ┃
-╰━━━━━━━━━━━━━━━━━━━━━━╯
+┃  🟢 𝗦𝘁𝗮𝘁𝘂𝘀   : 𝗢𝗡𝗟𝗜𝗡𝗘
+┃  📱 𝗔𝗰𝗰𝗼𝘂𝗻𝘁  : +${accountNumber || 'Connected'}
+┃  🔐 𝗦𝗲𝘀𝘀𝗶𝗼𝗻  : ${SESSION_LABEL.replace(/[\[\]]/g, '')}
+┃  ⚙️ 𝗠𝗼𝗱𝗲     : ${BOT_MODE.toUpperCase()}
+┃
+╰━━━━━━━━━━━━━━━━━━━━━━━━╯
 
-          _POWERED BY GOD VOIP MD_`;
-                for (const number of noticeTargets) {
+       𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 𝗚𝗢𝗗 𝗩𝗢𝗜𝗣 𝗠𝗗`;
                     try {
-                        await sock.sendMessage(number + '@s.whatsapp.net', {
+                        await sock.sendMessage(selfJid, {
                             image: { url: CONNECT_IMAGE_URL },
                             caption: connectCaption,
                         });
                         connectNoticeSent = true;
-                        break;
                     } catch (e) {
                         console.log('Connect notice delivery failed:', e.message);
                     }
+                } else {
+                    console.log(`${SESSION_LABEL} ⚠️ Own WhatsApp JID unavailable; connect notice skipped.`);
                 }
             }
             if (!voipReady) {
