@@ -16,13 +16,13 @@ const MAX_SEC = 25, MAX_AUDIO_SEC = 25, SESSION_SEC = 60, MAX_BYTES = 80 * 1024 
 const DEFAULT_PACK = 'SHAVIYA XMD';
 const STICKER_AUTHOR = '𝑺𝒉𝒂𝒗𝒊𝒚𝒂 𝑿𝑴𝑫 🥷';
 const sessions = globalThis.__godVoipAudioStickerSessions ||= new Map();
-// Every input becomes a visibly square 512x512 sticker.
-// The full original frame stays centered and uncropped; blurred edge-fill makes
-// transparent letterboxing visible as a full square tile in WhatsApp's sticker UI.
+// Every input is center-cropped to a true 512x512 square sticker.
+// No blur, no transparent padding, and no aspect-ratio preservation:
+// fill the square edge-to-edge, cropping excess from the long dimension.
 const STICKER_SIZE = 512;
 function squareFilter(fps = null) {
     const rate = fps ? `fps=${fps},` : '';
-    return `[0:v]${rate}split=2[bg][fg];[bg]scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=increase:flags=lanczos,crop=${STICKER_SIZE}:${STICKER_SIZE},boxblur=20:10[bg2];[fg]scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[fg2];[bg2][fg2]overlay=(W-w)/2:(H-h)/2,format=rgba,setsar=1[out]`;
+    return `[0:v]${rate}scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=increase:flags=lanczos,crop=${STICKER_SIZE}:${STICKER_SIZE}:(in_w-out_w)/2:(in_h-out_h)/2,setsar=1[out]`;
 }
 
 function sessionKey(ctx) {
