@@ -90,7 +90,7 @@ async function ffmpeg(buffer, inExt, outExt, args) {
     const output = path.join(os.tmpdir(), 'godvoip_saudio_' + id + '_output.' + outExt);
     try {
         await fs.writeFile(input, buffer);
-        await exec('ffmpeg', ['-hide_banner','-loglevel','error','-y','-i',input,...args,output], { maxBuffer: 32 * 1024 * 1024, timeout: 60000 });
+        await exec('ffmpeg', ['-hide_banner','-loglevel','error','-y','-i',input,...args,output], { maxBuffer: 32 * 1024 * 1024, timeout: 120000 });
         const data = await fs.readFile(output);
         if (!data.length) throw new Error('FFmpeg output is empty.');
         return data;
@@ -103,43 +103,14 @@ async function ffmpeg(buffer, inExt, outExt, args) {
     }
 }
 async function videoWebp(buffer) {
-    // Normalize variable-frame-rate sources to a constant timeline. Keep 25s
-    // duration and try the smoothest profile first, reducing quality/FPS only
-    // as needed. The bounded attempts prevent long silent conversion loops.
-    const duration = MAX_SEC;
-    const profiles = [
-        { fps: 15, quality: [28, 10] },
-        { fps: 12, quality: [24, 8] },
-        { fps: 10, quality: [20, 6] },
-        { fps: 8, quality: [16, 4] },
-        { fps: 6, quality: [10, 2] },
-        { fps: 5, quality: [6, 1] }
-    ];
-    for (const profile of profiles) {
-        const fps = profile.fps;
-        const filter = squareFilter().replace(
-            'setsar=1[out]',
-            `setsar=1,fps=${fps},setpts=N/(${fps}*TB)[out]`
-        );
-        for (const q of profile.quality) {
-            const data = await ffmpeg(buffer,'mp4','webp',[
-                '-t',String(duration),
-                '-filter_complex',filter,
-                '-map','[out]',
-                '-an',
-                '-c:v','libwebp',
-                '-lossless','0',
-                '-compression_level','4',
-                '-q:v',String(q),
-                '-preset','picture',
-                '-loop','0',
-                '-fps_mode','cfr',
-                '-f','webp'
-            ]);
-            if (data.length <= 880 * 1024) return data;
-        }
+    let data;
+    for (const [fps,q] of [[10,50],[8,36],[6,24],[5,16]]) {
+        data = await ffmpeg(buffer,'mp4','webp',['-t',String(MAX_SEC),'-filter_complex',squareFilter(fps),'-map','[out]',
+            '-c:v','libwebp','-lossless','0','-compression_level','6','-q:v',String(q),'-loop','0','-preset','picture','-an','-vsync','0']);
+        if (data.length <= 880 * 1024) break;
     }
-    throw new Error('25-second animated sticker could not fit WhatsApp upload size. Try a shorter or simpler source video.');
+    if (data.length > 1024 * 1024) throw new Error('Sticker is larger than WhatsApp upload limit.');
+    return data;
 }
 async function imageWebp(buffer) {
     return ffmpeg(buffer,'bin','webp',['-filter_complex',squareFilter(),'-map','[out]','-frames:v','1','-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','80','-an']);
@@ -326,7 +297,6 @@ export default {
         );
         if (session && (media.kind==='audio' || media.kind==='video')) {
             await react(ctx,'⏳');
-            try { await reply('⏳ Preparing audio sticker…'); } catch {}
             try {
                 const buffer=await download(ctx,media);
                 const audio=await makeAudio(sock,buffer,media.kind==='video'?'mp4':'ogg',media.seconds);
@@ -336,9 +306,6 @@ export default {
         }
         if (media.kind==='audio') return reply('🖼️ Send/reply to a photo or sticker first with '+command+', then reply to the audio with '+command+'.');
         await react(ctx,'⏳');
-        if (media.kind === 'video') {
-            try { await reply('⏳ Video Audio Sticker is processing (up to 25 seconds).'); } catch {}
-        }
         try {
             const pack=(arg.split('|')[0] || DEFAULT_PACK).trim() || DEFAULT_PACK;
             // Keep the requested creator credit on every generated audio sticker.
