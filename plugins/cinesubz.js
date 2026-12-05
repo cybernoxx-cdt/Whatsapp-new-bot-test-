@@ -91,7 +91,7 @@ async function api(endpoint, params = {}) {
   for (const [key, value] of Object.entries(params)) if (value != null && value !== '') url.searchParams.set(key, String(value));
   const response = await fetch(url, {
     headers: { Accept: 'application/json', 'User-Agent': 'GOD-VOIP-MD-CineSubz/5.0', Authorization: 'Bearer ' + KEY },
-    signal: AbortSignal.timeout(40000)
+    signal: AbortSignal.timeout(90000)
   });
   const body = await response.json().catch(() => null);
   if (!response.ok || !body || body.success === false || body.status === false) {
