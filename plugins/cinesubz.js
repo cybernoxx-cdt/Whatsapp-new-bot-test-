@@ -406,21 +406,52 @@ async function sendMedia(c, media, episode, index, total, seriesTitle = 'CineSub
     (media.size ? '💾 *Size:* ' + clean(media.size, 40) + '\n' : '') +
     (total > 1 ? '📦 *Episode:* ' + (index + 1) + '/' + total + '\n' : '') +
     '✦ *GOD VOIP MD*';
-  // Send as an MP4 document: episode files are commonly 200–500 MB, above
-  // WhatsApp's normal video-message limit. Baileys streams the remote URL.
-  await c.sock.sendMessage(c.jid, {
-    document: { url: media.url },
-    mimetype: 'video/mp4',
-    fileName,
-    caption
-  }, { quoted: c.m });
+  // Try WhatsApp document delivery first. Large remote files can fail during
+  // Baileys upload; preserve a usable download link instead of leaving the
+  // user with only the "Preparing" status message.
+  try {
+    await c.sock.sendMessage(c.jid, {
+      document: { url: media.url },
+      mimetype: 'video/mp4',
+      fileName,
+      caption
+    }, { quoted: c.m });
+  } catch (error) {
+    console.error('[CINESUBZ DOCUMENT UPLOAD]', error?.stack || error);
+    try {
+      await c.sock.sendMessage(c.jid, {
+        text: '⚠️ WhatsApp upload failed: ' + clean(error?.message || 'Connection/upload error', 180) +
+          '\n\n⬇️ Direct download link:\n' + media.url +
+          '\n\nFile එක browser එකෙන් download කරගන්න.',
+      }, { quoted: c.m });
+    } catch (fallbackError) {
+      console.error('[CINESUBZ LINK FALLBACK]', fallbackError?.stack || fallbackError);
+      throw error;
+    }
+  }
 }
 async function downloadOne(c, session, option) {
   await react(c, '⬇️');
   await say(c, '⏳ *Preparing ' + bold(session.title || 'episode') + ' — ' + bold(qualityLabel(option)) + '*\nPlease wait while WhatsApp uploads the MP4 file…');
   const media = await resolveDirect(option, session.mode === 'movie_quality' ? 'movie' : 'episode');
   if (session.mode === 'movie_quality') {
-    await c.sock.sendMessage(c.jid, { document: { url: media.url }, mimetype: 'video/mp4', fileName: clean(String(media.name || '').replace(/\.mp4$/i, ''), 150) + '.mp4', caption: '🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) + '\n✦ *GOD VOIP MD*' }, { quoted: c.m });
+    const fileName = clean(String(media.name || session.title || 'CineSubz Movie').replace(/\.mp4$/i, ''), 150) + '.mp4';
+    const caption = '🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) + '\n✦ *GOD VOIP MD*';
+    try {
+      await c.sock.sendMessage(c.jid, { document: { url: media.url }, mimetype: 'video/mp4', fileName, caption }, { quoted: c.m });
+    } catch (error) {
+      console.error('[CINESUBZ MOVIE UPLOAD]', error?.stack || error);
+      try {
+        await c.sock.sendMessage(c.jid, {
+          text: '⚠️ WhatsApp upload failed: ' + clean(error?.message || 'Connection/upload error', 180) +
+            '\n\n⬇️ Direct download link:\n' + media.url +
+            '\n\nFile එක browser එකෙන් download කරගන්න.',
+        }, { quoted: c.m });
+      } catch (fallbackError) {
+        console.error('[CINESUBZ MOVIE LINK FALLBACK]', fallbackError?.stack || fallbackError);
+        throw error;
+      }
+    }
   } else {
     await sendMedia(c, media, session.episode, 0, 1, session.title);
   }
