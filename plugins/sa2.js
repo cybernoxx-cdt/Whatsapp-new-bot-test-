@@ -142,43 +142,46 @@ function smartSquareFilter(fps, interpolate) {
 async function videoWebp(buffer) {
     const analysis = await analyzeVideo(buffer);
     const sourceFps = analysis.fps || 15;
-    // Interpolate low-frame-rate footage up to 15 FPS. Never synthesize
-    // frames for already-smooth footage; cap high-FPS sources at 15 FPS.
-    const interpolate = sourceFps >= 5 && sourceFps < 14.5;
-    const firstFps = 15;
+
+    // Aim for 30 FPS. Use motion-compensated interpolation only when the
+    // source has fewer frames than the target; otherwise simply normalize FPS.
+    // Lower-FPS/quality passes are progressively cheaper fallbacks for WhatsApp's
+    // animated WebP size limit.
     const attempts = [
-        [firstFps,55,interpolate],
-        [12,45,false],
-        [10,36,false],
-        [8,28,false],
-        [6,20,false]
+        [30,52],
+        [24,46],
+        [20,40],
+        [15,34],
+        [12,28],
+        [10,22],
+        [8,16],
+        [6,12]
     ];
     let data, lastError;
-    for (const [fps,quality,useInterpolation] of attempts) {
+    for (const [fps,quality] of attempts) {
+        const useInterpolation = sourceFps >= 8 && sourceFps < fps - 0.5;
+        const render = async interpolate => ffmpeg(buffer,'mp4','webp',[
+            '-t',String(analysis.duration || MAX_SEC),
+            '-filter_complex',smartSquareFilter(fps,interpolate),'-map','[out]',
+            '-c:v','libwebp','-lossless','0','-compression_level','6',
+            '-q:v',String(quality),'-loop','0','-preset','picture','-an','-vsync','0',
+            '-threads','2'
+        ]);
         try {
-            data = await ffmpeg(buffer,'mp4','webp',[
-                '-t',String(analysis.duration || MAX_SEC),
-                '-filter_complex',smartSquareFilter(fps,useInterpolation),'-map','[out]',
-                '-c:v','libwebp','-lossless','0','-compression_level','6',
-                '-q:v',String(quality),'-loop','0','-preset','picture','-an','-vsync','0',
-                '-threads','2'
-            ]);
-            if (data.length <= 880 * 1024) return data;
+            data = await render(useInterpolation);
         } catch (error) {
             lastError = error;
-            // Some FFmpeg builds lack the motion-interpolation filter. Retry
-            // the same 15 FPS output using ordinary frame-rate conversion.
-            if (useInterpolation) {
-                data = await ffmpeg(buffer,'mp4','webp',[
-                    '-t',String(analysis.duration || MAX_SEC),
-                    '-filter_complex',smartSquareFilter(fps,false),'-map','[out]',
-                    '-c:v','libwebp','-lossless','0','-compression_level','6',
-                    '-q:v',String(quality),'-loop','0','-preset','picture','-an','-vsync','0',
-                    '-threads','2'
-                ]);
-                if (data.length <= 880 * 1024) return data;
+            // If this FFmpeg build does not support minterpolate, preserve
+            // compatibility by retrying this target FPS with normal conversion.
+            if (!useInterpolation) continue;
+            try {
+                data = await render(false);
+            } catch (fallbackError) {
+                lastError = fallbackError;
+                continue;
             }
         }
+        if (data?.length && data.length <= 880 * 1024) return data;
     }
     if (!data?.length) throw lastError || new Error('Smart video conversion produced no output.');
     if (data.length > 1024 * 1024) throw new Error('Sticker is still larger than WhatsApp 1 MB limit after adaptive FPS and quality optimization.');
