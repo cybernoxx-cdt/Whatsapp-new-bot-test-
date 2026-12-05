@@ -554,22 +554,41 @@ async function choose(c, number) {
   return false;
 }
 async function plainReply(c, text) {
-  const value = String(text || '').trim();
+  let value = String(text || '').trim();
   const state = getSession(c);
   let message = c.m?.message || {};
-  // Handle ephemeral / view-once wrappers before reading the quoted menu ID.
-  for (let i = 0; i < 6; i++) {
+  // Handle ephemeral / view-once wrappers before reading interactive replies.
+  for (let i = 0; i < 8; i++) {
     const wrapped = message.ephemeralMessage?.message
       || message.viewOnceMessage?.message
       || message.viewOnceMessageV2?.message
-      || message.documentWithCaptionMessage?.message;
+      || message.documentWithCaptionMessage?.message
+      || message.editedMessage?.message;
     if (!wrapped) break;
     message = wrapped;
   }
+  const interactive = message?.interactiveResponseMessage?.nativeFlowResponseMessage;
+  if (!value) {
+    value = message?.listResponseMessage?.singleSelectReply?.selectedRowId
+      || message?.buttonsResponseMessage?.selectedButtonId
+      || message?.templateButtonReplyMessage?.selectedId
+      || '';
+    if (!value && interactive?.paramsJson) {
+      try {
+        const params = JSON.parse(interactive.paramsJson);
+        value = params.id || params.row_id || params.selected_row_id || params.selectedRowId || params.button_id || '';
+      } catch {}
+    }
+  }
+  value = String(value || '').trim();
   const contextInfo = message?.extendedTextMessage?.contextInfo
     || message?.imageMessage?.contextInfo
     || message?.videoMessage?.contextInfo
     || message?.documentMessage?.contextInfo
+    || message?.listResponseMessage?.contextInfo
+    || message?.buttonsResponseMessage?.contextInfo
+    || message?.templateButtonReplyMessage?.contextInfo
+    || message?.interactiveResponseMessage?.contextInfo
     || {};
   const repliedTo = contextInfo.stanzaId;
 
