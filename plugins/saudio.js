@@ -326,6 +326,7 @@ export default {
         );
         if (session && (media.kind==='audio' || media.kind==='video')) {
             await react(ctx,'⏳');
+            try { await reply('⏳ Preparing audio sticker…'); } catch {}
             try {
                 const buffer=await download(ctx,media);
                 const audio=await makeAudio(sock,buffer,media.kind==='video'?'mp4':'ogg',media.seconds);
