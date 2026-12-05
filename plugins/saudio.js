@@ -111,7 +111,7 @@ async function videoWebp(buffer) {
         '-an',
         '-vcodec','libwebp',
         '-lossless','0',
-        '-q:v','80',
+        '-q:v','70',
         '-loop','0'
     ]);
     if (data.length > 1024 * 1024) throw new Error('Sticker is larger than WhatsApp upload limit at WebP quality 80.');
