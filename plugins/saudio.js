@@ -108,7 +108,7 @@ async function videoWebp(buffer) {
     // stutter on WhatsApp. A CFR timeline prevents irregular source timestamps
     // (especially variable-frame-rate phone videos) from becoming uneven WebP frames.
     const fps = 15;
-    const duration = Math.min(MAX_SEC, 10); // WhatsApp animated-sticker playback window.
+    const duration = MAX_SEC; // Preserve the configured 25-second sticker duration.
     let data;
     for (const q of [55, 45, 35, 25, 15, 8]) {
         data = await ffmpeg(buffer,'mp4','webp',[
