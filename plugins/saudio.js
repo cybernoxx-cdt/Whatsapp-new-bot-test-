@@ -103,13 +103,18 @@ async function ffmpeg(buffer, inExt, outExt, args) {
     }
 }
 async function videoWebp(buffer) {
-    let data;
-    for (const [fps,q] of [[10,50],[8,36],[6,24],[5,16]]) {
-        data = await ffmpeg(buffer,'mp4','webp',['-t',String(MAX_SEC),'-filter_complex',squareFilter(fps),'-map','[out]',
-            '-c:v','libwebp','-lossless','0','-compression_level','6','-q:v',String(q),'-loop','0','-preset','picture','-an','-vsync','0']);
-        if (data.length <= 880 * 1024) break;
-    }
-    if (data.length > 1024 * 1024) throw new Error('Sticker is larger than WhatsApp upload limit.');
+    // Match the regular .s sticker encoder's smooth 15 FPS WebP settings,
+    // while preserving .saudio's existing 25-second duration and 512px size.
+    const data = await ffmpeg(buffer,'mp4','webp',[
+        '-t',String(MAX_SEC),
+        '-vf',"fps=15,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000",
+        '-an',
+        '-vcodec','libwebp',
+        '-lossless','0',
+        '-q:v','80',
+        '-loop','0'
+    ]);
+    if (data.length > 1024 * 1024) throw new Error('Sticker is larger than WhatsApp upload limit at WebP quality 80.');
     return data;
 }
 async function imageWebp(buffer) {
