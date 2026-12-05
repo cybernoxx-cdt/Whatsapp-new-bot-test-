@@ -70,7 +70,18 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   const nativeFlow = sections.length ? [{ text: options.buttonText || 'Select Title', sections }] : rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
   const payload = { ...(options.image ? { image: { url: options.image }, caption: text } : { text }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}), ...(cards.length ? { cards: cards.slice(0, 10) } : {}) };
   let sent;
-  try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); } catch (error) { if (!options.image) throw error; sent = await c.sock.sendMessage(c.jid, { text, footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
+  if (options.image && nativeFlow.length) {
+    // Send media and the interactive list separately. This avoids combining
+    // image upload and WhatsApp's Meta-managed interactive list in one payload.
+    await c.sock.sendMessage(c.jid, { image: { url: options.image }, caption: text, footer: '✦ GOD VOIP MD' }, { quoted: c.m });
+    sent = await c.sock.sendMessage(c.jid, { text: 'Choose an option from the list below.', footer: '✦ GOD VOIP MD', nativeFlow }, { quoted: c.m });
+  } else {
+    try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); }
+    catch (error) {
+      if (!options.image) throw error;
+      sent = await c.sock.sendMessage(c.jid, { text, footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m });
+    }
+  }
   const current = getSession(c); if (current && current.flowId === flowId) { current.promptId = sent?.key?.id || null; current.busy = false; }
   return sent;
 }
@@ -289,9 +300,39 @@ async function openTv(c, item) {
   const data = tvResult.value || {}, info = infoResult.status === 'fulfilled' ? infoResult.value || {} : {};
   const merged = { ...info, ...data, title: data.title || info.title || item.title }, menu = makeTvMenu(merged);
   if (!menu.choices.length) { await sendInfoCard(c, merged, item, 'tv'); return say(c, '*❌ No valid seasons or episodes found.*'); }
-  setSession(c, { mode: 'tv', seasons: menu.seasons, choices: menu.choices, title: merged.title });
+  setSession(c, { mode: 'tv_seasons', seasons: menu.seasons, title: merged.title, page: 0 });
   await sendInfoCard(c, merged, item, 'tv');
-  return promptWithButtons(c, menu.text, menu.choices.slice(0, 10).map(choice => choice.type === 'bulk' ? `📦 Season ${menu.seasons[choice.seasonIndex].season_no} — All Episodes` : `🎞️ Episode ${choice.episode.episode_no ?? '—'} — ${choice.episode.title || 'Select episode'}`), [], { buttonText: 'Select Episode', sectionTitle: 'Seasons & Episodes' });
+  if (menu.seasons.length === 1) return showEpisodePage(c, merged.title, menu.seasons, 0, 0);
+  return showSeasonPage(c, merged.title, menu.seasons, 0);
+}
+async function showSeasonPage(c, title, seasons, page = 0) {
+  const pageSize = 9, start = page * pageSize;
+  const visible = seasons.slice(start, start + pageSize);
+  const choices = visible.map((season, index) => ({ type: 'season', seasonIndex: start + index }));
+  if (start + pageSize < seasons.length) choices.push({ type: 'next', page: page + 1 });
+  setSession(c, { mode: 'tv_seasons', title, seasons, choices, page });
+  const labels = choices.map(choice => choice.type === 'next'
+    ? '➡️ More Seasons'
+    : `📺 Season ${seasons[choice.seasonIndex].season_no} — ${seasons[choice.seasonIndex].episodes.length} Episodes`);
+  return promptWithButtons(c, '*📺 ' + bold(title) + '*\\n\\nChoose a season.', labels, [], { buttonText: 'Select Season', sectionTitle: 'Available Seasons' });
+}
+async function showEpisodePage(c, title, seasons, seasonIndex, page = 0) {
+  const season = seasons[seasonIndex];
+  if (!season) return say(c, '*❌ Season not found.*');
+  const pageSize = 8, start = page * pageSize;
+  const visible = season.episodes.slice(start, start + pageSize);
+  const choices = [];
+  if (page === 0) choices.push({ type: 'bulk', seasonIndex });
+  for (const episode of visible) choices.push({ type: 'episode', episode, seasonIndex });
+  if (start + pageSize < season.episodes.length) choices.push({ type: 'next', seasonIndex, page: page + 1 });
+  setSession(c, { mode: 'tv_episodes', title, seasons, seasonIndex, season, choices, page });
+  const labels = choices.map(choice => choice.type === 'bulk'
+    ? `📦 Season ${season.season_no} — All Episodes`
+    : choice.type === 'next'
+      ? '➡️ More Episodes'
+      : `🎞️ Episode ${choice.episode.episode_no ?? '—'} — ${choice.episode.title || 'Select episode'}`);
+  const pageCount = Math.max(1, Math.ceil(season.episodes.length / pageSize));
+  return promptWithButtons(c, '*📺 ' + bold(title) + ' — Season ' + clean(season.season_no, 12) + '*\\n\\nEpisodes ' + (start + 1) + '–' + Math.min(start + visible.length, season.episodes.length) + ' of ' + season.episodes.length + ' (Page ' + (page + 1) + '/' + pageCount + ').', labels, [], { buttonText: 'Select Episode', sectionTitle: 'Season ' + season.season_no });
 }
 function optionPageUrl(option) {
   if (typeof option === 'string') return validPage(option) ? option : '';
@@ -482,14 +523,19 @@ async function choose(c, number) {
     else await openMovie(c, item);
     return true;
   }
-  if (session.mode === 'tv') {
+  if (session.mode === 'tv_seasons') {
     const choice = session.choices[number - 1];
-    if (!choice) { await say(c, '*❌ Invalid menu number.*'); return true; }
-    if (choice.type === 'bulk') await prepareSeason(c, session, choice.seasonIndex);
-    else {
-      await react(c, '🎞️');
-      await openEpisode(c, choice.episode, session.title);
-    }
+    if (!choice) { await say(c, '*❌ Invalid season selection.*'); return true; }
+    if (choice.type === 'next') return showSeasonPage(c, session.title, session.seasons, choice.page);
+    return showEpisodePage(c, session.title, session.seasons, choice.seasonIndex, 0);
+  }
+  if (session.mode === 'tv_episodes') {
+    const choice = session.choices[number - 1];
+    if (!choice) { await say(c, '*❌ Invalid episode selection.*'); return true; }
+    if (choice.type === 'next') return showEpisodePage(c, session.title, session.seasons, choice.seasonIndex, choice.page);
+    if (choice.type === 'bulk') return prepareSeason(c, session, choice.seasonIndex);
+    await react(c, '🎞️');
+    await openEpisode(c, choice.episode, session.title);
     return true;
   }
   if (session.mode === 'movie' && number === (session.detailRowIndex || 10)) { await sendInfoCard(c, session.detailData || {}, session.detailItem || { title: session.title }, 'movie'); return true; }
