@@ -1,4 +1,4 @@
-// GOD VOIP MD — Audio Sticker plugin (.saudio)
+// GOD VOIP MD — Smart Adaptive Audio Sticker plugin (.sa2)
 import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -89,7 +89,7 @@ async function ffmpeg(buffer, inExt, outExt, args) {
     const id = randomBytes(8).toString('hex');
     // Always use distinct input/output paths, even when converting OGG -> OGG.
     const input = path.join(os.tmpdir(), 'godvoip_sa2_' + id + '_input.' + inExt);
-    const output = path.join(os.tmpdir(), 'godvoip_saudio_' + id + '_output.' + outExt);
+    const output = path.join(os.tmpdir(), 'godvoip_sa2_' + id + '_output.' + outExt);
     try {
         await fs.writeFile(input, buffer);
         await exec('ffmpeg', ['-hide_banner','-loglevel','error','-y','-i',input,...args,output], { maxBuffer: 32 * 1024 * 1024, timeout: 120000 });
