@@ -103,13 +103,34 @@ async function ffmpeg(buffer, inExt, outExt, args) {
     }
 }
 async function videoWebp(buffer) {
+    // Keep animation timestamps constant. The old fallback dropped the frame
+    // rate from 10 -> 5 fps and used passthrough sync, which made motion visibly
+    // stutter on WhatsApp. A CFR timeline prevents irregular source timestamps
+    // (especially variable-frame-rate phone videos) from becoming uneven WebP frames.
+    const fps = 15;
+    const duration = Math.min(MAX_SEC, 10); // WhatsApp animated-sticker playback window.
     let data;
-    for (const [fps,q] of [[10,50],[8,36],[6,24],[5,16]]) {
-        data = await ffmpeg(buffer,'mp4','webp',['-t',String(MAX_SEC),'-filter_complex',squareFilter(fps),'-map','[out]',
-            '-c:v','libwebp','-lossless','0','-compression_level','6','-q:v',String(q),'-loop','0','-preset','picture','-an','-vsync','0']);
+    for (const q of [55, 45, 35, 25, 15, 8]) {
+        data = await ffmpeg(buffer,'mp4','webp',[
+            '-t',String(duration),
+            '-filter_complex',
+            squareFilter(fps).replace('[0:v]', '[0:v]').replace('setsar=1[out]', `setsar=1,fps=${fps},setpts=N/(${fps}*TB)[out]`),
+            '-map','[out]',
+            '-an',
+            '-c:v','libwebp',
+            '-lossless','0',
+            '-compression_level','6',
+            '-q:v',String(q),
+            '-preset','picture',
+            '-loop','0',
+            '-fps_mode','cfr',
+            '-r',String(fps),
+            '-vsync','cfr',
+            '-f','webp'
+        ]);
         if (data.length <= 880 * 1024) break;
     }
-    if (data.length > 1024 * 1024) throw new Error('Sticker is larger than WhatsApp upload limit.');
+    if (data.length > 1024 * 1024) throw new Error('Animated sticker is larger than WhatsApp upload limit after smooth-FPS optimization.');
     return data;
 }
 async function imageWebp(buffer) {
