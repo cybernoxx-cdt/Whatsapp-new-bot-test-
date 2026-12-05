@@ -314,7 +314,7 @@ async function showSeasonPage(c, title, seasons, page = 0) {
   const labels = choices.map(choice => choice.type === 'next'
     ? '➡️ More Seasons'
     : `📺 Season ${seasons[choice.seasonIndex].season_no} — ${seasons[choice.seasonIndex].episodes.length} Episodes`);
-  return promptWithButtons(c, '*📺 ' + bold(title) + '*\\n\\nChoose a season.', labels, [], { buttonText: 'Select Season', sectionTitle: 'Available Seasons' });
+  return promptWithButtons(c, '*📺 ' + bold(title) + '*\n\nChoose a season.', labels, [], { buttonText: 'Select Season', sectionTitle: 'Available Seasons' });
 }
 async function showEpisodePage(c, title, seasons, seasonIndex, page = 0) {
   const season = seasons[seasonIndex];
@@ -332,7 +332,7 @@ async function showEpisodePage(c, title, seasons, seasonIndex, page = 0) {
       ? '➡️ More Episodes'
       : `🎞️ Episode ${choice.episode.episode_no ?? '—'} — ${choice.episode.title || 'Select episode'}`);
   const pageCount = Math.max(1, Math.ceil(season.episodes.length / pageSize));
-  return promptWithButtons(c, '*📺 ' + bold(title) + ' — Season ' + clean(season.season_no, 12) + '*\\n\\nEpisodes ' + (start + 1) + '–' + Math.min(start + visible.length, season.episodes.length) + ' of ' + season.episodes.length + ' (Page ' + (page + 1) + '/' + pageCount + ').', labels, [], { buttonText: 'Select Episode', sectionTitle: 'Season ' + season.season_no });
+  return promptWithButtons(c, '*📺 ' + bold(title) + ' — Season ' + clean(season.season_no, 12) + '*\n\nEpisodes ' + (start + 1) + '–' + Math.min(start + visible.length, season.episodes.length) + ' of ' + season.episodes.length + ' (Page ' + (page + 1) + '/' + pageCount + ').', labels, [], { buttonText: 'Select Episode', sectionTitle: 'Season ' + season.season_no });
 }
 function optionPageUrl(option) {
   if (typeof option === 'string') return validPage(option) ? option : '';
