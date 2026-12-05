@@ -103,35 +103,35 @@ async function ffmpeg(buffer, inExt, outExt, args) {
     }
 }
 async function videoWebp(buffer) {
-    // Keep animation timestamps constant. The old fallback dropped the frame
-    // rate from 10 -> 5 fps and used passthrough sync, which made motion visibly
-    // stutter on WhatsApp. A CFR timeline prevents irregular source timestamps
-    // (especially variable-frame-rate phone videos) from becoming uneven WebP frames.
-    const fps = 15;
-    const duration = MAX_SEC; // Preserve the configured 25-second sticker duration.
-    let data;
-    for (const q of [55, 45, 35, 25, 15, 8]) {
-        data = await ffmpeg(buffer,'mp4','webp',[
-            '-t',String(duration),
-            '-filter_complex',
-            squareFilter(fps).replace('[0:v]', '[0:v]').replace('setsar=1[out]', `setsar=1,fps=${fps},setpts=N/(${fps}*TB)[out]`),
-            '-map','[out]',
-            '-an',
-            '-c:v','libwebp',
-            '-lossless','0',
-            '-compression_level','6',
-            '-q:v',String(q),
-            '-preset','picture',
-            '-loop','0',
-            '-fps_mode','cfr',
-            '-r',String(fps),
-            '-vsync','cfr',
-            '-f','webp'
-        ]);
-        if (data.length <= 880 * 1024) break;
+    // Keep a constant frame timeline so variable-frame-rate phone videos do not
+    // produce uneven animation timestamps. Try smooth rates first; only lower
+    // FPS when required to fit WhatsApp's animated-sticker upload limit.
+    const duration = MAX_SEC; // Preserve the configured 25-second duration.
+    let data = null;
+    for (const fps of [15, 12, 10, 8, 6, 5]) {
+        const filter = squareFilter().replace(
+            'setsar=1[out]',
+            `setsar=1,fps=${fps},setpts=N/(${fps}*TB)[out]`
+        );
+        for (const q of [45, 30, 20, 12, 6]) {
+            data = await ffmpeg(buffer,'mp4','webp',[
+                '-t',String(duration),
+                '-filter_complex',filter,
+                '-map','[out]',
+                '-an',
+                '-c:v','libwebp',
+                '-lossless','0',
+                '-compression_level','6',
+                '-q:v',String(q),
+                '-preset','picture',
+                '-loop','0',
+                '-fps_mode','cfr',
+                '-f','webp'
+            ]);
+            if (data.length <= 880 * 1024) return data;
+        }
     }
-    if (data.length > 1024 * 1024) throw new Error('Animated sticker is larger than WhatsApp upload limit after smooth-FPS optimization.');
-    return data;
+    throw new Error('Animated sticker is larger than WhatsApp upload limit after adaptive 25-second optimization.');
 }
 async function imageWebp(buffer) {
     return ffmpeg(buffer,'bin','webp',['-filter_complex',squareFilter(),'-map','[out]','-frames:v','1','-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','80','-an']);
