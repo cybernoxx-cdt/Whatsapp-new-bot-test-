@@ -1892,10 +1892,18 @@ async function start() {
             handled.clear();
             accepting.clear();
             pendingOut.clear();
-            const code = lastDisconnect?.error?.output?.statusCode;
+            const code = lastDisconnect?.error?.output?.statusCode ?? lastDisconnect?.error?.statusCode;
+            const conflict = /conflict|stream errored/i.test(closeReason);
+            if (code === DisconnectReason.loggedOut && conflict) {
+                // A 401 conflict can be caused by another live socket for the
+                // same WhatsApp account. Do not destroy MongoDB/local auth data:
+                // preserve it for diagnosis and require an explicit fresh link
+                // only after the account/session conflict has been resolved.
+                console.log(`${SESSION_LABEL} ⛔ AUTH_CONFLICT: WhatsApp rejected this socket with a stream conflict (401). Session credentials were preserved; check for another runner/device using this same account before relinking.`);
+                process.exit(1);
+            }
             if (code === DisconnectReason.loggedOut) {
-                console.log('❌ Logged out. Session delete කළා - bot එක restart කළාම අලුත් pair code එකක් එයි.');
-                await wipeSession();
+                console.log(`${SESSION_LABEL} ❌ WhatsApp logged out this session. Preserving stored credentials for recovery; replace the matching SESSION_ID secret only if the session is genuinely revoked.`);
                 process.exit(1);
             }
             // pair කරන්න කලින් code එක expire වුණොත් අලුත් එකක් (උපරිම ${MAX_PAIR_CODES} වතාවක්)
