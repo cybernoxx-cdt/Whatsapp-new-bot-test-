@@ -120,9 +120,11 @@ function launch(session) {
                 lastHeartbeat.set(session.index, Date.now());
                 continue;
             }
-            if (/Logged out|loggedOut|statusCode.?401|configured session is invalid|No usable auth session found|registered=false/i.test(line)) {
+            if (/AUTH_CONFLICT|Logged out|loggedOut|statusCode.?401|configured session is invalid|No usable auth session found|registered=false/i.test(line)) {
                 authBlocked = true;
-                authReason = /Logged out|loggedOut|statusCode.?401/i.test(line) ? 'WhatsApp logged this device out' : 'Session credentials are invalid or unavailable';
+                authReason = /AUTH_CONFLICT/i.test(line)
+                    ? 'WhatsApp stream conflict; credentials preserved and worker paused'
+                    : (/Logged out|loggedOut|statusCode.?401/i.test(line) ? 'WhatsApp logged this device out' : 'Session credentials are invalid or unavailable');
                 status.set(session.index, 'logged_out');
             }
             if (line.includes('BOT_STATE=whatsapp_connected')) status.set(session.index, 'connected');
