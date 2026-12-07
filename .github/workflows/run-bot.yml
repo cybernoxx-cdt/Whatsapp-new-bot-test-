@@ -113,6 +113,7 @@ jobs:
           BOT_NUMBER_9: ${{ secrets.BOT_NUMBER_9 }}
           BOT_NUMBER_10: ${{ secrets.BOT_NUMBER_10 }}
           SESSION_KEY: ${{ secrets.SESSION_KEY }}
+          SESSION_ENCRYPTION_KEY: ${{ secrets.SESSION_ENCRYPTION_KEY }}
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
           # Pass both names for compatibility with older plugins.
           MOCHI_API_KEY: ${{ secrets.MOCHI_API_KEY || secrets.DNUZ_API_KEY }}
