@@ -85,6 +85,10 @@ function launch(session) {
     fs.mkdirSync(dir, { recursive: true });
     fs.mkdirSync(tmpDir, { recursive: true });
 
+    const allSessionNumbers = [...new Set(sessions.map(item => String(item.number || '').replace(/[^0-9]/g, '')).filter(Boolean))];
+    const configuredOwners = String(process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || '')
+        .split(/[ ,;]+/).map(value => value.replace(/[^0-9]/g, '')).filter(Boolean);
+    const ownerNumbers = [...new Set([...allSessionNumbers, ...configuredOwners])].join(',');
     const env = {
         ...process.env,
         SESSION_ID: session.raw,
@@ -92,6 +96,7 @@ function launch(session) {
         SESSION_DIR: dir,
         TMP_DIR: tmpDir,
         BOT_NUMBER: session.number,
+        OWNER_NUMBERS: ownerNumbers,
         SESSION_INDEX: String(session.index),
         DISABLE_SERVER: session.index === sessions[0].index ? 'false' : 'true',
     };
