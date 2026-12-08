@@ -103,14 +103,34 @@ async function ffmpeg(buffer, inExt, outExt, args) {
     }
 }
 async function videoWebp(buffer) {
+    // Keep the original 512px canvas, but progressively shorten long clips
+    // until the animated WebP fits WhatsApp's 1 MiB sticker upload ceiling.
+    const attempts = [
+        [MAX_SEC, 10, 60],
+        [20, 10, 55],
+        [15, 9, 50],
+        [12, 9, 46],
+        [10, 8, 42],
+        [8, 8, 38],
+        [6, 7, 34],
+        [5, 7, 30],
+        [4, 6, 26],
+        [3, 5, 22],
+        [2, 5, 18],
+    ];
+    const seen = new Set();
     let data;
-    for (const [fps,q] of [[10,50],[8,36],[6,24],[5,16]]) {
-        data = await ffmpeg(buffer,'mp4','webp',['-t',String(MAX_SEC),'-filter_complex',squareFilter(fps),'-map','[out]',
-            '-c:v','libwebp','-lossless','0','-compression_level','6','-q:v',String(q),'-loop','0','-preset','picture','-an','-vsync','0']);
-        if (data.length <= 880 * 1024) break;
+    for (const [seconds, fps, quality] of attempts) {
+        const duration = Math.min(MAX_SEC, seconds);
+        if (duration <= 0 || seen.has(duration)) continue;
+        seen.add(duration);
+        data = await ffmpeg(buffer,'mp4','webp',['-t',String(duration),'-filter_complex',squareFilter(fps),'-map','[out]',
+            '-c:v','libwebp','-lossless','0','-compression_level','6','-q:v',String(quality),
+            '-loop','0','-preset','picture','-an','-vsync','0']);
+        // Leave room for the WhatsApp sticker EXIF pack metadata added later.
+        if (data.length <= 940 * 1024) return data;
     }
-    if (data.length > 1024 * 1024) throw new Error('Sticker is larger than WhatsApp upload limit.');
-    return data;
+    throw new Error('Video is too large for a WhatsApp animated sticker. Automatic trimming was applied down to 2 seconds; try a shorter or simpler clip.');
 }
 async function imageWebp(buffer) {
     return ffmpeg(buffer,'bin','webp',['-filter_complex',squareFilter(),'-map','[out]','-frames:v','1','-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','80','-an']);
@@ -164,7 +184,11 @@ async function makeSticker(buffer, kind, pack, author, animated = false) {
     if (kind === 'video') data = await videoWebp(buffer);
     else if (kind === 'image') data = await imageWebp(buffer);
     else if (kind === 'sticker') data = await stickerWebp(buffer, animated);
-    return addExif(data,exifData(pack,author));
+    const result = addExif(data,exifData(pack,author));
+    if (kind === 'video' && result.length > 1024 * 1024) {
+        throw new Error('Final animated sticker exceeds WhatsApp 1 MB upload limit after metadata.');
+    }
+    return result;
 }
 async function makeAudio(sock, buffer, ext, seconds) {
     const data = await ffmpeg(buffer,ext,'ogg',['-vn','-map','0:a:0','-t',String(MAX_AUDIO_SEC),
