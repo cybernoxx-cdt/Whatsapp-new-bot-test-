@@ -26,6 +26,7 @@ test('isPrivateOrReservedHost rejects private and loopback hosts', () => {
 
 
 import { getReconnectDelay } from '../lib/reconnect-policy.js';
+import { randomMenuImage, sendMenuMedia } from '../lib/menu-media.js';
 
 test('reconnect backoff grows and is capped', () => {
     assert.equal(getReconnectDelay(1), 5000);
@@ -40,4 +41,10 @@ test('reconnect backoff handles invalid attempt values safely', () => {
     assert.equal(getReconnectDelay(0), 5000);
     assert.equal(getReconnectDelay(-5), 5000);
     assert.equal(getReconnectDelay(Number.NaN), 5000);
+});
+
+
+test('menu media exports are available and image candidates are valid URLs', () => {
+    assert.equal(typeof sendMenuMedia, 'function');
+    assert.match(randomMenuImage(), /^https:\/\//);
 });
