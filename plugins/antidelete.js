@@ -23,6 +23,16 @@ const clean = (value, max = 300) => String(value ?? '')
   .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
   .replace(/\s+/g, ' ').trim().slice(0, max);
 
+// Preserve the sender's original paragraph layout in captions.
+const cleanCaption = (value, max = 1000) => String(value ?? '')
+  .replace(/\r\n?/g, '\n')
+  .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+  .split('\n')
+  .map(line => line.replace(/[\t ]+/g, ' ').trim())
+  .join('\n')
+  .trim()
+  .slice(0, max);
+
 function unwrap(message) {
   let current = message || {};
   for (let i = 0; i < 8; i++) {
@@ -238,7 +248,7 @@ async function sendDeleted(sock, update) {
     const body = content.conversation || content.extendedTextMessage?.text || '(empty text)';
     await sendText('💬 *Content:*\n' + body);
   } else if (media && item.media) {
-    const caption = clean(media.node.caption || '', 1000);
+    const caption = cleanCaption(media.node.caption || '', 1000);
     const textCaption = info + '\n\n' + (caption ? '📝 *Caption:* ' + caption : '');
     const common = { mimetype: media.node.mimetype || undefined };
     if (media.type === 'image') await sock.sendMessage(inbox, { image: item.media, caption: textCaption });
@@ -253,7 +263,7 @@ async function sendDeleted(sock, update) {
     });
     if (media.type === 'audio' || media.type === 'sticker') await sendText('📎 ' + (media.type === 'audio' ? 'Deleted audio/voice note' : 'Deleted sticker') + (caption ? '\n📝 ' + caption : ''));
   } else if (media) {
-    const caption = clean(media.node.caption || '', 1000);
+    const caption = cleanCaption(media.node.caption || '', 1000);
     await sendText('⚠️ *' + media.type.toUpperCase() + ' deleted, but media could not be cached.*\n' +
       (caption ? '📝 *Caption:* ' + caption + '\n' : '') +
       (item.mediaError ? 'Reason: ' + item.mediaError : 'Media data unavailable.'));
