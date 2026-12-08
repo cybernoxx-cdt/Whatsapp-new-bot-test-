@@ -1,6 +1,7 @@
 // GOD VOIP MD — CineSubz v1.1.0 API plugin
 // Separate command: .cz2 | Does not modify the legacy .cz plugin.
 import { getPluginSessionKey } from '../lib/plugin-session.js';
+import { sendCineSubzVideo } from '../lib/cinesubz-delivery.js';
 
 const BASE = 'https://cz-dnuz.vercel.app';
 const API_KEY = process.env.CINESUBZ_API_KEY || '';
@@ -387,7 +388,7 @@ async function sendSelected(c, session, selected) {
   const fileName = clean(media.name, 90).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
   const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) +
     (media.size ? '\n💾 *Size:* ' + clean(media.size, 50) : '') + '\n✦ *GOD VOIP MD*';
-  await c.sock.sendMessage(c.jid, { document: { url: media.url }, mimetype: 'video/mp4', fileName, caption }, { quoted: c.m });
+  await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption);
   await react(c, '⬆️');
 }
 async function prepareSeason(c, session, season) {
@@ -421,8 +422,9 @@ async function deliverSeason(c, session, quality) {
       const episodeSession = { title: session.title + ' — S' + session.season.number + 'E' + entry.episode.number, sourceUrl: exact.url || entry.episode.url };
       const media = await resolveSelected(c, episodeSession, exact);
       const filename = clean(episodeSession.title, 90).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
-      await c.sock.sendMessage(c.jid, { document: { url: media.url }, mimetype: 'video/mp4', fileName: filename, caption: '📺 *' + clean(session.title, 120) + '*\n🎞️ Episode: ' + clean(entry.episode.number, 8) + '\n🎥 Quality: ' + clean(media.quality, 80) + '\n✦ GOD VOIP MD' }, { quoted: c.m });
-      sent++;
+      const delivery = await sendCineSubzVideo(c.sock, c.jid, c.m, media, filename, '📺 *' + clean(session.title, 120) + '*\n🎞️ Episode: ' + clean(entry.episode.number, 8) + '\n🎥 Quality: ' + clean(media.quality, 80) + '\n✦ GOD VOIP MD');
+      if (delivery.sent) sent++;
+      else failed.push('E' + entry.episode.number + ': ' + (delivery.tooLarge ? 'File exceeds 2 GB' : 'WhatsApp upload failed'));
     } catch (error) {
       failed.push('E' + entry.episode.number + ': ' + clean(error.message, 120));
     }
@@ -563,7 +565,26 @@ export default {
   desc: 'CineSubz v1.1.0 API — search, details, seasons, qualities and direct MP4 downloads',
   ownerOnly: true,
   async onMessage(context) {
-    const value = String(context.text || '').trim();
+    let value = String(context.text || '').trim();
+    let message = context.m?.message || {};
+    for (let i = 0; i < 8 && message; i++) {
+      const interactive = message.interactiveResponseMessage?.nativeFlowResponseMessage;
+      if (interactive?.paramsJson) {
+        try {
+          const params = JSON.parse(interactive.paramsJson);
+          const selected = params.id || params.row_id || params.selected_row_id || params.selectedRowId || params.button_id;
+          if (selected) { value = String(selected).trim(); break; }
+        } catch {}
+      }
+      const selected = message.listResponseMessage?.singleSelectReply?.selectedRowId ||
+        message.buttonsResponseMessage?.selectedButtonId ||
+        message.templateButtonReplyMessage?.selectedId;
+      if (selected) { value = String(selected).trim(); break; }
+      message = message.ephemeralMessage?.message || message.viewOnceMessage?.message ||
+        message.viewOnceMessageV2?.message || message.documentWithCaptionMessage?.message ||
+        message.editedMessage?.message;
+      if (!message) break;
+    }
     return replySelection(context, value);
   },
   async run(c) {
@@ -599,7 +620,7 @@ export default {
         if (!slug) return say(c, 'Usage: *.cz2 genre action [page]*');
         return search(c, '', 'genre:' + slug, Number(parts[2]) > 0 ? Number(parts[2]) : 1);
       }
-      if (/^\d{1,3}$/.test(first)) return choose(c, Number(first));
+      if (/^\d{1,3}$/.test(first)) return replySelection(c, first);
       return search(c, raw);
     } catch (error) {
       console.error('[CINESUBZ2 COMMAND]', error?.stack || error);
