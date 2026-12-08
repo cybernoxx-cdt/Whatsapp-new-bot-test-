@@ -482,7 +482,7 @@ async function downloadOne(c, session, option) {
     '',
     '✦ *GOD VOIP MD*'
   ];
-  await say(c, statusLines.join('\\n'));
+  await say(c, statusLines.join('\n'));
   const media = await resolveDirect(option, session.mode === 'movie_quality' ? 'movie' : 'episode');
   if (session.mode === 'movie_quality') {
     const fileName = clean(String(media.name || session.title || 'CineSubz Movie').replace(/\.mp4$/i, ''), 150) + '.mp4';
