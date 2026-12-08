@@ -141,19 +141,18 @@ function smartSquareFilter(fps, interpolate) {
 }
 async function videoWebp(buffer) {
     const analysis = await analyzeVideo(buffer);
-    const sourceFps = analysis.fps || 15;
     const sourceDuration = Math.max(1, Math.min(MAX_SEC, analysis.duration || MAX_SEC));
 
     // First try the full allowed clip. If it is too large, progressively
     // shorten the clip and re-encode it. Keep headroom for the EXIF metadata.
     const durations = [...new Set([
-        sourceDuration, 20, 15, 12, 10, 8, 6, 5, 4, 3, 2, 1
+        sourceDuration, 20, 15, 10, 8, 6, 4, 2, 1
     ].map(value => Math.max(1, Math.min(sourceDuration, value)).toFixed(2)))].map(Number);
     const fullLengthProfiles = [
-        [30,52], [24,46], [20,40], [15,34], [12,28], [10,22], [8,16], [6,12]
+        [30,52], [20,40], [15,34], [10,22], [6,12]
     ];
     const shortenedProfiles = [
-        [12,26], [10,20], [8,15], [6,10]
+        [10,20], [6,10]
     ];
     let lastError;
 
