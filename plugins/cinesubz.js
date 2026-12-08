@@ -43,7 +43,10 @@ function getSession(c) {
   return session;
 }
 function setSession(c, value) {
-  sessions.set(sessionKey(c), { ...value, flowId: ++flowSequence, at: Date.now() });
+  // Keep the current menu's flow ID while toggling busy/state flags.
+  // A new ID is generated only when a genuinely new menu session is created.
+  const flowId = Number.isInteger(value?.flowId) ? value.flowId : ++flowSequence;
+  sessions.set(sessionKey(c), { ...value, flowId, at: Date.now() });
   if (sessions.size > 1000) {
     const oldest = [...sessions].sort((a, b) => a[1].at - b[1].at).slice(0, 200);
     for (const [key] of oldest) sessions.delete(key);
@@ -575,6 +578,18 @@ async function plainReply(c, text) {
     message = wrapped;
   }
   const interactive = message?.interactiveResponseMessage?.nativeFlowResponseMessage;
+  // Prefer the actual WhatsApp row/button ID over any parser-generated text.
+  let nativeSelection = message?.listResponseMessage?.singleSelectReply?.selectedRowId
+    || message?.buttonsResponseMessage?.selectedButtonId
+    || message?.templateButtonReplyMessage?.selectedId
+    || '';
+  if (!nativeSelection && interactive?.paramsJson) {
+    try {
+      const params = JSON.parse(interactive.paramsJson);
+      nativeSelection = params.id || params.row_id || params.selected_row_id || params.selectedRowId || params.button_id || '';
+    } catch {}
+  }
+  if (nativeSelection) value = String(nativeSelection).trim();
   if (!value) {
     value = message?.listResponseMessage?.singleSelectReply?.selectedRowId
       || message?.buttonsResponseMessage?.selectedButtonId
