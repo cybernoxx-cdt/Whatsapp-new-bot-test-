@@ -1778,6 +1778,13 @@ async function start() {
     // inside Baileys' messages.upsert event. One slow command must not block
     // other commands or numeric replies arriving on the same socket.
     const recentlyDispatched = new Map();
+    const antiDeletePlugin = PLUGIN_MAP.get('antidelete');
+    sock.ev.on('messages.update', (updates = []) => {
+        if (antiDeletePlugin?.onDelete) {
+            void antiDeletePlugin.onDelete(sock, updates);
+        }
+    });
+
     sock.ev.on('messages.upsert', ({ messages }) => {
         for (const m of messages || []) {
             if (!m?.message) continue;
@@ -1789,6 +1796,10 @@ async function start() {
                 continue;
             }
             cacheMessage(m);
+            const antiDeletePlugin = PLUGIN_MAP.get('antidelete');
+            if (antiDeletePlugin?.cacheMessage) {
+                void antiDeletePlugin.cacheMessage(sock, m);
+            }
 
             const messageId = m.key?.id;
             if (messageId) {
