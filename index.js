@@ -22,6 +22,7 @@ import { validateMediaFile } from './security.js';
 import { getLatestCallMedia } from './media-store.js';
 import { sendMenuMedia } from './lib/menu-media.js';
 import { prepare as prepareConverted, setBinaries, cleanCache } from './media-convert.js';
+import { getReconnectDelay } from './lib/reconnect-policy.js';
 
 // ---- Safe, concise logging: never print Signal ratchet/session objects ----
 const _rawLog = console.log.bind(console);
@@ -1691,6 +1692,8 @@ let pairRequested = false;
 let pairAttempts = 0;
 let reconnectTimer = null;
 let starting = false;
+let reconnectAttempts = 0;
+let connectedAt = 0;
 let socketGeneration = 0;
 const MAX_PAIR_CODES = 6;
 
@@ -1826,6 +1829,7 @@ async function start() {
         if (ACTIVE_SOCKET !== sock || generation !== socketGeneration) return;
         if (connection === 'open') {
             starting = false;
+            connectedAt = Date.now();
             if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
             pairRequested = false;
             pairAttempts = 0;
@@ -1885,6 +1889,8 @@ async function start() {
             const closeReason = String(lastDisconnect?.error?.message || 'socket closed').slice(0, 140);
             console.log(`${SESSION_LABEL} 🔌 Connection closed (code=${closeCode}, reason=${closeReason})`);
             console.log('BOT_STATE=reconnecting');
+            if (connectedAt && Date.now() - connectedAt >= 60000) reconnectAttempts = 0;
+            connectedAt = 0;
             // Detach and shut down the old VoIP engine so its calls/slots/listeners
             // cannot leak into the next WhatsApp socket after reconnect.
             const staleVoip = VOIP;
@@ -1926,10 +1932,15 @@ async function start() {
                 }
             }
             starting = false;
-            if (!reconnectTimer) reconnectTimer = setTimeout(() => {
-                reconnectTimer = null;
-                start().catch(e => { starting = false; console.log('Restart error:', e.message); });
-            }, 5000);
+            if (!reconnectTimer) {
+                reconnectAttempts++;
+                const delay = getReconnectDelay(reconnectAttempts);
+                console.log(`${SESSION_LABEL} 🔁 Reconnect scheduled in ${Math.ceil(delay / 1000)}s (attempt ${reconnectAttempts})`);
+                reconnectTimer = setTimeout(() => {
+                    reconnectTimer = null;
+                    start().catch(e => { starting = false; console.log('Restart error:', e.message); });
+                }, delay);
+            }
         }
     });
 }
