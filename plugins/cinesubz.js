@@ -467,7 +467,22 @@ async function sendMedia(c, media, episode, index, total, seriesTitle = 'CineSub
 }
 async function downloadOne(c, session, option) {
   await react(c, '⬇️');
-  await say(c, '⏳ *Preparing ' + bold(session.title || 'episode') + ' — ' + bold(qualityLabel(option)) + '*\nPlease wait while WhatsApp uploads the MP4 file…');
+  const title = clean(session.title || option?.title || 'Episode', 140);
+  const quality = clean(qualityLabel(option), 120);
+  const size = sizeLabel(option);
+  const statusLines = [
+    '⏳ *PREPARING YOUR DOWNLOAD*',
+    '',
+    '🎬 *Title:* ' + title,
+    '🎥 *Quality:* ' + quality,
+    ...(size ? ['💾 *File size:* ' + clean(size, 30)] : []),
+    '',
+    '📤 Uploading the MP4 file to WhatsApp…',
+    'Please wait while the upload is being completed.',
+    '',
+    '✦ *GOD VOIP MD*'
+  ];
+  await say(c, statusLines.join('\\n'));
   const media = await resolveDirect(option, session.mode === 'movie_quality' ? 'movie' : 'episode');
   if (session.mode === 'movie_quality') {
     const fileName = clean(String(media.name || session.title || 'CineSubz Movie').replace(/\.mp4$/i, ''), 150) + '.mp4';
