@@ -128,7 +128,7 @@ async function videoWebp(buffer) {
             '-c:v','libwebp','-lossless','0','-compression_level','6','-q:v',String(quality),
             '-loop','0','-preset','picture','-an','-vsync','0']);
         // Leave room for the WhatsApp sticker EXIF pack metadata added later.
-        if (data.length <= 940 * 1024) return data;
+        if (data.length <= 940 * 1024) return { data, duration };
     }
     throw new Error('Video is too large for a WhatsApp animated sticker. Automatic trimming was applied down to 2 seconds; try a shorter or simpler clip.');
 }
@@ -180,18 +180,22 @@ function addExif(webp, exif) {
     return Buffer.concat([head,body]);
 }
 async function makeSticker(buffer, kind, pack, author, animated = false) {
-    let data = buffer;
-    if (kind === 'video') data = await videoWebp(buffer);
-    else if (kind === 'image') data = await imageWebp(buffer);
+    let data = buffer, duration = null;
+    if (kind === 'video') {
+        const encoded = await videoWebp(buffer);
+        data = encoded.data;
+        duration = encoded.duration;
+    } else if (kind === 'image') data = await imageWebp(buffer);
     else if (kind === 'sticker') data = await stickerWebp(buffer, animated);
     const result = addExif(data,exifData(pack,author));
     if (kind === 'video' && result.length > 1024 * 1024) {
         throw new Error('Final animated sticker exceeds WhatsApp 1 MB upload limit after metadata.');
     }
-    return result;
+    return { data: result, duration };
 }
-async function makeAudio(sock, buffer, ext, seconds) {
-    const data = await ffmpeg(buffer,ext,'ogg',['-vn','-map','0:a:0','-t',String(MAX_AUDIO_SEC),
+async function makeAudio(sock, buffer, ext, seconds, maxDuration = MAX_AUDIO_SEC) {
+    const duration = Math.max(1, Math.min(MAX_AUDIO_SEC, Number(maxDuration) || MAX_AUDIO_SEC));
+    const data = await ffmpeg(buffer,ext,'ogg',['-vn','-map','0:a:0','-t',String(duration),
         '-af','aresample=48000:async=1:first_pts=0','-c:a','libopus','-b:a','48k','-vbr','on',
         '-compression_level','10','-ac','1','-ar','48000','-application','audio','-avoid_negative_ts','make_zero','-f','ogg']);
     if (data.length < 200) throw new Error('Audio is empty or too short.');
@@ -199,7 +203,7 @@ async function makeAudio(sock, buffer, ext, seconds) {
     const prepared = await prepareWAMessageMedia({audio:data,mimetype:'audio/ogg; codecs=opus',ptt:true},{upload:sock.waUploadToServer});
     const audio = prepared?.audioMessage;
     if (!audio) throw new Error('Baileys could not prepare audio upload.');
-    audio.seconds = Math.max(1,Math.min(MAX_AUDIO_SEC,Math.round(seconds || 5)));
+    audio.seconds = Math.max(1,Math.min(duration,Math.round(seconds || duration || 5)));
     audio.ptt = true; audio.mimetype = 'audio/ogg; codecs=opus';
     if (!audio.waveform?.length) audio.waveform = Buffer.from(Array.from({length:64},(_,i)=>18+data[(i*19+7)%data.length]%76));
     return audio;
@@ -335,11 +339,13 @@ export default {
             // Keep the requested creator credit on every generated audio sticker.
             const author=STICKER_AUTHOR;
             const buffer=await download(ctx,media);
-            const sticker=await makeSticker(buffer,media.kind,pack,author,media.animated);
+            const stickerResult=await makeSticker(buffer,media.kind,pack,author,media.animated);
+            const sticker=stickerResult.data;
+            const stickerDuration=stickerResult.duration;
             const animated=media.kind==='video' || (media.kind==='sticker' && media.animated);
             if (media.kind==='video') {
                 try {
-                    const audio=await makeAudio(sock,buffer,'mp4',media.seconds);
+                    const audio=await makeAudio(sock,buffer,'mp4',media.seconds,stickerDuration || MAX_AUDIO_SEC);
                     await sendAudioSticker(sock,jid,sticker,true,audio);
                     await react(ctx,'✅'); return;
                 } catch (e) {
