@@ -142,50 +142,44 @@ function smartSquareFilter(fps, interpolate) {
 async function videoWebp(buffer) {
     const analysis = await analyzeVideo(buffer);
     const sourceFps = analysis.fps || 15;
+    const sourceDuration = Math.max(1, Math.min(MAX_SEC, analysis.duration || MAX_SEC));
 
-    // Aim for 30 FPS. Use motion-compensated interpolation only when the
-    // source has fewer frames than the target; otherwise simply normalize FPS.
-    // Lower-FPS/quality passes are progressively cheaper fallbacks for WhatsApp's
-    // animated WebP size limit.
-    const attempts = [
-        [30,52],
-        [24,46],
-        [20,40],
-        [15,34],
-        [12,28],
-        [10,22],
-        [8,16],
-        [6,12]
+    // First try the full allowed clip. If it is too large, progressively
+    // shorten the clip and re-encode it. Keep headroom for the EXIF metadata.
+    const durations = [...new Set([
+        sourceDuration, 20, 15, 12, 10, 8, 6, 5, 4, 3, 2, 1
+    ].map(value => Math.max(1, Math.min(sourceDuration, value)).toFixed(2)))].map(Number);
+    const fullLengthProfiles = [
+        [30,52], [24,46], [20,40], [15,34], [12,28], [10,22], [8,16], [6,12]
     ];
-    let data, lastError;
-    for (const [fps,quality] of attempts) {
-        const useInterpolation = sourceFps >= 8 && sourceFps < fps - 0.5;
-        const render = async interpolate => ffmpeg(buffer,'mp4','webp',[
-            '-t',String(analysis.duration || MAX_SEC),
-            '-filter_complex',smartSquareFilter(fps,interpolate),'-map','[out]',
-            '-c:v','libwebp','-lossless','0','-compression_level','6',
-            '-q:v',String(quality),'-loop','0','-preset','picture','-an','-vsync','0',
-            '-threads','2'
-        ]);
-        try {
-            data = await render(useInterpolation);
-        } catch (error) {
-            lastError = error;
-            // If this FFmpeg build does not support minterpolate, preserve
-            // compatibility by retrying this target FPS with normal conversion.
-            if (!useInterpolation) continue;
+    const shortenedProfiles = [
+        [12,26], [10,20], [8,15], [6,10]
+    ];
+    let lastError;
+
+    for (let index = 0; index < durations.length; index++) {
+        const duration = durations[index];
+        const profiles = index === 0 ? fullLengthProfiles : shortenedProfiles;
+        for (const [fps, quality] of profiles) {
+            // Interpolation can dramatically increase file size and CPU use.
+            // Normalize to the target frame rate instead for predictable output.
             try {
-                data = await render(false);
-            } catch (fallbackError) {
-                lastError = fallbackError;
-                continue;
+                const data = await ffmpeg(buffer,'mp4','webp',[
+                    '-t',String(duration),
+                    '-vf',`fps=${fps},scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=increase:flags=lanczos,crop=${STICKER_SIZE}:${STICKER_SIZE}:(in_w-out_w)/2:(in_h-out_h)/2,setsar=1`,
+                    '-an','-c:v','libwebp','-lossless','0','-compression_level','6',
+                    '-q:v',String(quality),'-loop','0','-preset','picture','-vsync','0',
+                    '-threads','2'
+                ]);
+                // Leave room for the EXIF chunk added by makeSticker().
+                if (data.length <= 800 * 1024) return { data, duration };
+            } catch (error) {
+                lastError = error;
             }
         }
-        if (data?.length && data.length <= 880 * 1024) return data;
     }
-    if (!data?.length) throw lastError || new Error('Smart video conversion produced no output.');
-    if (data.length > 1024 * 1024) throw new Error('Sticker is still larger than WhatsApp 1 MB limit after adaptive FPS and quality optimization.');
-    return data;
+    if (lastError && !lastError.message?.includes('Sticker is still')) throw lastError;
+    throw new Error('The video could not be reduced below WhatsApp\'s 1 MB animated-sticker limit, even after automatic trimming to 1 second.');
 }
 async function imageWebp(buffer) {
     return ffmpeg(buffer,'bin','webp',['-filter_complex',squareFilter(),'-map','[out]','-frames:v','1','-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','80','-an']);
@@ -235,14 +229,22 @@ function addExif(webp, exif) {
     return Buffer.concat([head,body]);
 }
 async function makeSticker(buffer, kind, pack, author, animated = false) {
-    let data = buffer;
-    if (kind === 'video') data = await videoWebp(buffer);
-    else if (kind === 'image') data = await imageWebp(buffer);
+    let data = buffer, duration = null;
+    if (kind === 'video') {
+        const encoded = await videoWebp(buffer);
+        data = encoded.data;
+        duration = encoded.duration;
+    } else if (kind === 'image') data = await imageWebp(buffer);
     else if (kind === 'sticker') data = await stickerWebp(buffer, animated);
-    return addExif(data,exifData(pack,author));
+    const result = addExif(data,exifData(pack,author));
+    if (kind === 'video' && result.length > 1024 * 1024) {
+        throw new Error('Final animated sticker exceeds WhatsApp 1 MB upload limit after metadata.');
+    }
+    return { data: result, duration };
 }
-async function makeAudio(sock, buffer, ext, seconds) {
-    const data = await ffmpeg(buffer,ext,'ogg',['-vn','-map','0:a:0','-t',String(MAX_AUDIO_SEC),
+async function makeAudio(sock, buffer, ext, seconds, maxDuration = MAX_AUDIO_SEC) {
+    const duration = Math.max(1, Math.min(MAX_AUDIO_SEC, Number(maxDuration) || MAX_AUDIO_SEC));
+    const data = await ffmpeg(buffer,ext,'ogg',['-vn','-map','0:a:0','-t',String(duration),
         '-af','aresample=48000:async=1:first_pts=0','-c:a','libopus','-b:a','48k','-vbr','on',
         '-compression_level','10','-ac','1','-ar','48000','-application','audio','-avoid_negative_ts','make_zero','-f','ogg']);
     if (data.length < 200) throw new Error('Audio is empty or too short.');
@@ -250,7 +252,7 @@ async function makeAudio(sock, buffer, ext, seconds) {
     const prepared = await prepareWAMessageMedia({audio:data,mimetype:'audio/ogg; codecs=opus',ptt:true},{upload:sock.waUploadToServer});
     const audio = prepared?.audioMessage;
     if (!audio) throw new Error('Baileys could not prepare audio upload.');
-    audio.seconds = Math.max(1,Math.min(MAX_AUDIO_SEC,Math.round(seconds || 5)));
+    audio.seconds = Math.max(1,Math.min(duration,Math.round(seconds || duration || 5)));
     audio.ptt = true; audio.mimetype = 'audio/ogg; codecs=opus';
     if (!audio.waveform?.length) audio.waveform = Buffer.from(Array.from({length:64},(_,i)=>18+data[(i*19+7)%data.length]%76));
     return audio;
@@ -386,11 +388,13 @@ export default {
             // Keep the requested creator credit on every generated audio sticker.
             const author=STICKER_AUTHOR;
             const buffer=await download(ctx,media);
-            const sticker=await makeSticker(buffer,media.kind,pack,author,media.animated);
+            const stickerResult=await makeSticker(buffer,media.kind,pack,author,media.animated);
+            const sticker=stickerResult.data;
+            const stickerDuration=stickerResult.duration;
             const animated=media.kind==='video' || (media.kind==='sticker' && media.animated);
             if (media.kind==='video') {
                 try {
-                    const audio=await makeAudio(sock,buffer,'mp4',media.seconds);
+                    const audio=await makeAudio(sock,buffer,'mp4',media.seconds,stickerDuration || MAX_AUDIO_SEC);
                     await sendAudioSticker(sock,jid,sticker,true,audio);
                     await react(ctx,'✅'); return;
                 } catch (e) {
