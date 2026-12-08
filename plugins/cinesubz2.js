@@ -422,7 +422,7 @@ async function deliverSeason(c, session, quality) {
       const episodeSession = { title: session.title + ' — S' + session.season.number + 'E' + entry.episode.number, sourceUrl: exact.url || entry.episode.url };
       const media = await resolveSelected(c, episodeSession, exact);
       const filename = clean(episodeSession.title, 90).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
-      const delivery = await sendCineSubzVideo(c.sock, c.jid, c.m, media, filename, '📺 *' + clean(session.title, 120) + '*\n🎞️ Episode: ' + clean(entry.episode.number, 8) + '\n🎥 Quality: ' + clean(media.quality, 80) + '\n✦ GOD VOIP MD');
+      const delivery = await sendCineSubzVideo(c.sock, c.jid, c.m, media, filename, '📺 *' + clean(session.title, 120) + '*\n🎞️ Episode: ' + clean(entry.episode.number, 8) + '\n🎥 Quality: ' + clean(media.quality, 80) + '\n✦ GOD VOIP MD', session.detailPoster || posterFrom(entry.episode));
       if (delivery.sent) sent++;
       else failed.push('E' + entry.episode.number + ': ' + (delivery.tooLarge ? 'File exceeds 2 GB' : 'WhatsApp upload failed'));
     } catch (error) {
