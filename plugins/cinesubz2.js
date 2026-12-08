@@ -257,7 +257,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
     const optionsText = optionRows.map((row, index) =>
       (index + 1) + '. ' + row.title + (row.description ? ' — ' + row.description : '')
     );
-    sent = await c.sock.sendMessage(c.jid, { text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\\n'), footer: '✦ GOD VOIP MD' }, { quoted: c.m });
+    sent = await c.sock.sendMessage(c.jid, { text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\n'), footer: '✦ GOD VOIP MD' }, { quoted: c.m });
   }
   const current = getSession(c); if (current && current.id === id) sessions.set(sessionKey(c), { ...current, promptId: sent?.key?.id || null, at: Date.now() });
   return sent;
