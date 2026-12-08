@@ -81,7 +81,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
       const optionsText = sections.flatMap(section => section.rows).map((row, index) =>
         (index + 1) + '. ' + row.title + (row.description ? ' — ' + row.description : '')
       );
-      sent = await c.sock.sendMessage(c.jid, { text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\\n'), footer: '✦ GOD VOIP MD' }, { quoted: c.m });
+      sent = await c.sock.sendMessage(c.jid, { text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\n'), footer: '✦ GOD VOIP MD' }, { quoted: c.m });
     }
   } else {
     try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); }
@@ -91,7 +91,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
       const optionsText = optionRows.map((row, index) =>
         (index + 1) + '. ' + row.title + (row.description ? ' — ' + row.description : '')
       );
-      sent = await c.sock.sendMessage(c.jid, { text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\\n'), footer: '✦ GOD VOIP MD' }, { quoted: c.m });
+      sent = await c.sock.sendMessage(c.jid, { text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\n'), footer: '✦ GOD VOIP MD' }, { quoted: c.m });
     }
   }
   const current = getSession(c); if (current && current.flowId === flowId) { current.promptId = sent?.key?.id || null; current.busy = false; }
