@@ -242,7 +242,7 @@ async function sendDeleted(sock, update) {
     const textCaption = info + '\n\n' + (caption ? '📝 *Caption:* ' + caption : '');
     const common = { mimetype: media.node.mimetype || undefined };
     if (media.type === 'image') await sock.sendMessage(inbox, { image: item.media, caption: textCaption });
-    else if (media.type === 'video') await sock.sendMessage(inbox, { video: item.media, caption: textCaption, mimetype: media.node.mimetype || 'video/mp4' });
+    else if (media.type === 'video') await sock.sendMessage(inbox, { video: item.media, caption: textCaption, mimetype: media.node.mimetype || 'video/mp4', gifPlayback: !!media.node.gifPlayback });
     else if (media.type === 'audio') await sock.sendMessage(inbox, { audio: item.media, mimetype: media.node.mimetype || 'audio/ogg; codecs=opus', ptt: !!media.node.ptt });
     else if (media.type === 'sticker') await sock.sendMessage(inbox, { sticker: item.media });
     else await sock.sendMessage(inbox, {
@@ -310,8 +310,13 @@ export default {
   async onDelete(sock, updates) {
     if (!await readEnabled()) return;
     for (const update of updates || []) {
-      try { await sendDeleted(sock, update); }
-      catch (error) { console.log('[ANTIDELETE] Restore error:', error?.message || error); }
+      const id = update.update?.message?.protocolMessage?.key?.id || update.key?.id;
+      try {
+        await sendDeleted(sock, update);
+        if (id) removeEntry(id);
+      } catch (error) {
+        console.log('[ANTIDELETE] Restore error:', error?.message || error);
+      }
     }
   },
 };
