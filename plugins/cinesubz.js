@@ -86,7 +86,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
     console.warn('[CINESUBZ MENU] Interactive payload unavailable; sending numbered fallback:', clean(error.message, 120));
     const optionRows = sections.length ? sections.flatMap(section => section.rows) : rows;
     const optionsText = optionRows.map((row, index) =>
-      (index + 1) + '. ' + row.description + (row.title ? ' — ' + row.title : '')
+      row.title + (row.description ? ' — ' + row.description : '')
     );
     sent = await c.sock.sendMessage(c.jid, { text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\n'), footer: '✦ GOD VOIP MD' }, { quoted: c.m });
   }
