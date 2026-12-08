@@ -407,7 +407,7 @@ async function resolveDirect(option, type = 'episode') {
     quality: qualityLabel(option)
   };
 }
-async function sendMedia(c, media, episode, index, total, seriesTitle = 'CineSubz Series') {
+async function sendMedia(c, media, episode, index, total, seriesTitle = 'CineSubz Series', posterUrl = '') {
   const epNo = episode.episode_no ?? index + 1;
   const epTitle = clean(episode.title || 'Episode ' + epNo, 90);
   const baseName = String(media.name || ('Episode ' + epNo)).replace(/\.mp4$/i, '');
@@ -421,7 +421,7 @@ async function sendMedia(c, media, episode, index, total, seriesTitle = 'CineSub
   // Try WhatsApp document delivery first. Large remote files can fail during
   // Baileys upload; preserve a usable download link instead of leaving the
   // user with only the "Preparing" status message.
-  await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, imageFrom([session.detailData, session.detailData?.details, session.detailData?.movie, session.detailItem]));
+  await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, posterUrl || imageFrom([episode]));
 }
 async function downloadOne(c, session, option) {
   await react(c, '⬇️');
@@ -430,9 +430,9 @@ async function downloadOne(c, session, option) {
   if (session.mode === 'movie_quality') {
     const fileName = clean(String(media.name || session.title || 'CineSubz Movie').replace(/\.mp4$/i, ''), 150) + '.mp4';
     const caption = '🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) + '\n✦ *GOD VOIP MD*';
-    await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, imageFrom([episode]));
+    await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, imageFrom([session.detailData, session.detailData?.details, session.detailData?.movie, session.detailItem]));
   } else {
-    await sendMedia(c, media, session.episode, 0, 1, session.title);
+    await sendMedia(c, media, session.episode, 0, 1, session.title, imageFrom([session.detailData, session.detailItem, session.episode]));
   }
   await react(c, '⬆️');
 }
@@ -504,7 +504,7 @@ async function deliverSeason(c, session, quality) {
         failed.push('Episode ' + clean(item.episode.episode_no ?? i + 1, 8) + ': selected quality ' + clean(quality.label, 70) + ' is not available; skipped to avoid sending a different quality');
       } else {
         const media = await resolveDirect(option, 'episode');
-        await sendMedia(c, media, item.episode, i, total, session.title);
+        await sendMedia(c, media, item.episode, i, total, session.title, imageFrom([item.data, item.episode]));
         sent++;
         await react(c, '📤');
       }
