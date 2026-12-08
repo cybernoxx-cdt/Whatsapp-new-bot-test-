@@ -388,7 +388,7 @@ async function sendSelected(c, session, selected) {
   const fileName = clean(media.name, 90).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
   const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) +
     (media.size ? '\n💾 *Size:* ' + clean(media.size, 50) : '') + '\n✦ *GOD VOIP MD*';
-  await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption);
+  await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, session.detailPoster || posterFrom(session));
   await react(c, '⬆️');
 }
 async function prepareSeason(c, session, season) {
