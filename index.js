@@ -1429,11 +1429,14 @@ function extractCommandText(message) {
         current.templateButtonReplyMessage?.selectedId ||
         current.listResponseMessage?.singleSelectReply?.selectedRowId ||
         (() => {
-            const raw = current.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
-            if (!raw) return '';
+            const native = current.interactiveResponseMessage?.nativeFlowResponseMessage;
+            const raw = native?.paramsJson;
+            if (!raw) return native?.selectedRowId || native?.selectedId || native?.id || '';
             try {
                 const parsed = JSON.parse(raw);
-                return parsed.id || parsed.selectedId || parsed.row_id || parsed.rowId || '';
+                return parsed.id || parsed.selectedId || parsed.row_id || parsed.rowId ||
+                    parsed.selected_row_id || parsed.selectedRowId || parsed.button_id ||
+                    parsed.buttonId || parsed.selection_id || parsed.selectionId || '';
             } catch { return ''; }
         })() ||
         '';
