@@ -251,7 +251,14 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   const payload = { ...(options.image ? { image: { url: options.image }, caption: text } : { text }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}), ...(cards.length ? { cards: cards.slice(0, 10) } : {}) };
   let sent;
   try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); }
-  catch (error) { if (!options.image) throw error; sent = await c.sock.sendMessage(c.jid, { text, footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
+  catch (error) {
+    console.warn('[CINESUBZ2 MENU] Interactive payload unavailable; sending numbered fallback:', clean(error.message, 120));
+    const optionRows = sections.length ? sections.flatMap(section => section.rows) : rows;
+    const optionsText = optionRows.map((row, index) =>
+      (index + 1) + '. ' + row.title + (row.description ? ' — ' + row.description : '')
+    );
+    sent = await c.sock.sendMessage(c.jid, { text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\\n'), footer: '✦ GOD VOIP MD' }, { quoted: c.m });
+  }
   const current = getSession(c); if (current && current.id === id) sessions.set(sessionKey(c), { ...current, promptId: sent?.key?.id || null, at: Date.now() });
   return sent;
 }
