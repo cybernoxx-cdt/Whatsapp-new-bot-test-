@@ -4,6 +4,8 @@ import { sendCineSubzVideo } from '../lib/cinesubz-delivery.js';
 const BASE = 'https://mochi-apis.koyeb.app/api/movie/cinesubz';
 const KEY = process.env.MOCHI_API_KEY || process.env.DNUZ_API_KEY || process.env.CINESUBZ_API_KEY || '';
 const sessions = new Map();
+// Keep recent menu snapshots independently from the currently displayed flow.
+const menuFlows = new Map();
 let flowSequence = 0;
 const TTL = 30 * 60 * 1000;
 const cancelledSeasons = new Set(); // session keys whose delivery was cancelled (P7)
@@ -52,6 +54,35 @@ function setSession(c, value) {
     for (const [key] of oldest) sessions.delete(key);
   }
 }
+function rememberMenuFlow(c, session, promptId) {
+  if (!session || !Number.isInteger(session.flowId) || !promptId) return;
+  const key = sessionKey(c);
+  let flows = menuFlows.get(key);
+  if (!flows) menuFlows.set(key, flows = new Map());
+  flows.set(session.flowId, { ...session, promptId, busy: false, at: Date.now() });
+  for (const [id, flow] of flows) if (Date.now() - flow.at > TTL) flows.delete(id);
+  while (flows.size > 30) flows.delete(flows.keys().next().value);
+}
+function getMenuFlow(c, flowId) {
+  const flows = menuFlows.get(sessionKey(c));
+  const flow = flows?.get(Number(flowId));
+  if (!flow || Date.now() - flow.at > TTL) {
+    flows?.delete(Number(flowId));
+    return null;
+  }
+  return flow;
+}
+function getMenuFlowByPrompt(c, promptId) {
+  if (!promptId) return null;
+  const flows = menuFlows.get(sessionKey(c));
+  if (!flows) return null;
+  for (const flow of flows.values()) if (flow.promptId === promptId && Date.now() - flow.at <= TTL) return flow;
+  return null;
+}
+function updateMenuFlow(c, flowId, patch) {
+  const flow = getMenuFlow(c, flowId);
+  if (flow) menuFlows.get(sessionKey(c)).set(Number(flowId), { ...flow, ...patch, at: Date.now() });
+}
 async function react(c, emoji) {
   try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
 }
@@ -63,6 +94,7 @@ async function prompt(c, text) {
   const current = getSession(c);
   if (current && current.flowId === flowId) {
     setSession(c, { ...current, promptId: sent?.key?.id || null, busy: false });
+    rememberMenuFlow(c, current, sent?.key?.id);
   }
   return sent;
 }
@@ -94,7 +126,12 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
     );
     sent = await c.sock.sendMessage(c.jid, { text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\n'), footer: '✦ GOD VOIP MD' }, { quoted: c.m });
   }
-  const current = getSession(c); if (current && current.flowId === flowId) { current.promptId = sent?.key?.id || null; current.busy = false; }
+  const current = getSession(c);
+  if (current && current.flowId === flowId) {
+    current.promptId = sent?.key?.id || null;
+    current.busy = false;
+    rememberMenuFlow(c, current, sent?.key?.id);
+  }
   return sent;
 }
 async function api(endpoint, params = {}) {
@@ -290,7 +327,12 @@ async function sendInfoCard(c, data, item, kind, extra = '', buttonLabels = []) 
   const nativeFlow = rows.length ? [{ text: 'Select Quality', sections: [{ title: 'Download Options', rows }] }] : [];
   const payload = { ...(imageUrl ? { image: { url: imageUrl }, caption } : { text: caption + '\n\n🖼️ *Poster image is not available from the source.*' }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) };
   let sent; try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); } catch (error) { console.error('[CINESUBZ POSTER]', error?.message || error); sent = await c.sock.sendMessage(c.jid, { text: caption, footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); }
-  const current = getSession(c); if (current && sent?.key?.id) { current.promptId = sent.key.id; current.busy = false; }
+  const current = getSession(c);
+  if (current && sent?.key?.id) {
+    current.promptId = sent.key.id;
+    current.busy = false;
+    rememberMenuFlow(c, current, sent.key.id);
+  }
   return !!sent;
 }
 
@@ -565,7 +607,7 @@ async function choose(c, number) {
 }
 async function plainReply(c, text) {
   let value = String(text || '').trim();
-  const state = getSession(c);
+  let state = getSession(c);
   let message = c.m?.message || {};
   // Handle ephemeral / view-once wrappers before reading interactive replies.
   for (let i = 0; i < 8; i++) {
@@ -586,7 +628,7 @@ async function plainReply(c, text) {
   if (!nativeSelection && interactive?.paramsJson) {
     try {
       const params = JSON.parse(interactive.paramsJson);
-      nativeSelection = params.id || params.row_id || params.selected_row_id || params.selectedRowId || params.button_id || '';
+      nativeSelection = params.id || params.selectedId || params.row_id || params.rowId || params.selected_row_id || params.selectedRowId || params.button_id || params.buttonId || params.selection_id || params.selectionId || '';
     } catch {}
   }
   if (nativeSelection) value = String(nativeSelection).trim();
@@ -598,7 +640,7 @@ async function plainReply(c, text) {
     if (!value && interactive?.paramsJson) {
       try {
         const params = JSON.parse(interactive.paramsJson);
-        value = params.id || params.row_id || params.selected_row_id || params.selectedRowId || params.button_id || '';
+        value = params.id || params.selectedId || params.row_id || params.rowId || params.selected_row_id || params.selectedRowId || params.button_id || params.buttonId || params.selection_id || params.selectionId || '';
       } catch {}
     }
   }
@@ -627,15 +669,23 @@ async function plainReply(c, text) {
   // require the exact current menu message, preventing stale selections.
   const buttonMatch = value.match(/^cz:(\d+):(\d{1,3})$/);
   let selectedNumber = 0;
+  let selectedFlowId = 0;
   if (buttonMatch) {
-    if (!state || Number(buttonMatch[1]) !== state.flowId) return false;
+    selectedFlowId = Number(buttonMatch[1]);
+    state = getMenuFlow(c, selectedFlowId) || state;
+    if (!state || selectedFlowId !== state.flowId) return false;
     selectedNumber = Number(buttonMatch[2]);
   } else {
-    if (!/^\d{1,3}$/.test(value) || !state || !state.promptId || repliedTo !== state.promptId) return false;
+    if (!/^\d{1,3}$/.test(value)) return false;
+    const menuState = getMenuFlowByPrompt(c, repliedTo);
+    if (menuState) state = menuState;
+    if (!state || !state.promptId || repliedTo !== state.promptId) return false;
+    selectedFlowId = state.flowId;
     selectedNumber = Number(value);
   }
-  if (state.busy) return true;
+  if (!state || state.busy || getMenuFlow(c, selectedFlowId)?.busy) return true;
 
+  updateMenuFlow(c, selectedFlowId, { busy: true });
   setSession(c, { ...state, busy: true });
   try {
     return await choose(c, selectedNumber);
@@ -645,8 +695,9 @@ async function plainReply(c, text) {
     await say(c, '*❌ CineSubz error:* ' + bold(error.message || 'Unknown error'));
     return true;
   } finally {
+    updateMenuFlow(c, selectedFlowId, { busy: false });
     const current = getSession(c);
-    if (current?.busy) setSession(c, { ...current, busy: false });
+    if (current?.flowId === selectedFlowId && current.busy) setSession(c, { ...current, busy: false });
   }
 }
 export default {
