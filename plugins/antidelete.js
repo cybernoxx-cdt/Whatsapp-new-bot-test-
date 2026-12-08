@@ -12,7 +12,7 @@ const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_MEDIA_BYTES = 160 * 1024 * 1024;
 const cache = new Map();
 let totalMediaBytes = 0;
-let enabledCache = { value: false, checkedAt: 0 };
+let enabledCache = { value: true, checkedAt: 0 };
 const SETTINGS_FILE = path.resolve('data/antidelete.json');
 const Setting = mongoose.models.Setting || mongoose.model('Setting', new mongoose.Schema({
   key: { type: String, unique: true },
@@ -70,19 +70,19 @@ async function readEnabled(force = false) {
   try {
     if (mongoose.connection.readyState === 1) {
       const row = await Setting.findOne({ key: 'antidelete:enabled' }).lean();
-      enabledCache = { value: row?.value === true, checkedAt: Date.now() };
+      enabledCache = { value: row ? row.value !== false : true, checkedAt: Date.now() };
       return enabledCache.value;
     }
     if (fs.existsSync(SETTINGS_FILE)) {
       const data = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-      enabledCache = { value: data.enabled === true, checkedAt: Date.now() };
+      enabledCache = { value: data.enabled !== false, checkedAt: Date.now() };
       return enabledCache.value;
     }
   } catch (error) {
     console.log('[ANTIDELETE] Settings read failed:', error?.message || error);
   }
-  enabledCache = { value: false, checkedAt: Date.now() };
-  return false;
+  enabledCache = { value: true, checkedAt: Date.now() };
+  return true;
 }
 
 async function writeEnabled(value) {
@@ -297,7 +297,7 @@ export default {
     if (action === 'status') {
       const enabled = await readEnabled(true);
       return reply('🛡️ *Anti-delete:* ' + (enabled ? 'ON ✅' : 'OFF ❌') +
-        '\n📦 Cache: memory-only, per connected session\n⏱️ Retention: up to 2 hours\n🎞️ Media cache: up to 64 MB per item / 160 MB total\n\nUsage: ' + prefix + 'antidelete on|off');
+        '\n📦 Cache: internal message buffer (same approach as SHAVIYA-XMD)\n⏱️ Retention: up to 2 hours\n🎞️ Media cache: up to 64 MB per item / 160 MB total\n\nUsage: ' + prefix + 'antidelete on|off');
     }
     return reply('Usage: ' + prefix + 'antidelete on|off|status');
   },
