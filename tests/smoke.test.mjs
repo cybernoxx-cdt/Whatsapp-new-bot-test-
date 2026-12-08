@@ -23,3 +23,21 @@ test('isPrivateOrReservedHost rejects private and loopback hosts', () => {
     assert.equal(isPrivateOrReservedHost('example.com'), false);
     assert.equal(isPrivateOrReservedHost('8.8.8.8'), false);
 });
+
+
+import { getReconnectDelay } from '../lib/reconnect-policy.js';
+
+test('reconnect backoff grows and is capped', () => {
+    assert.equal(getReconnectDelay(1), 5000);
+    assert.equal(getReconnectDelay(2), 10000);
+    assert.equal(getReconnectDelay(3), 20000);
+    assert.equal(getReconnectDelay(4), 40000);
+    assert.equal(getReconnectDelay(5), 60000);
+    assert.equal(getReconnectDelay(20), 60000);
+});
+
+test('reconnect backoff handles invalid attempt values safely', () => {
+    assert.equal(getReconnectDelay(0), 5000);
+    assert.equal(getReconnectDelay(-5), 5000);
+    assert.equal(getReconnectDelay(Number.NaN), 5000);
+});
