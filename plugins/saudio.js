@@ -117,6 +117,7 @@ async function videoWebp(buffer) {
         [4, 6, 26],
         [3, 5, 22],
         [2, 5, 18],
+        [1, 4, 15],
     ];
     const seen = new Set();
     let data;
@@ -130,7 +131,7 @@ async function videoWebp(buffer) {
         // Leave room for the WhatsApp sticker EXIF pack metadata added later.
         if (data.length <= 940 * 1024) return { data, duration };
     }
-    throw new Error('Video is too large for a WhatsApp animated sticker. Automatic trimming was applied down to 2 seconds; try a shorter or simpler clip.');
+    throw new Error('Video is too large for a WhatsApp animated sticker. Automatic trimming was applied down to 1 second; try a simpler clip.');
 }
 async function imageWebp(buffer) {
     return ffmpeg(buffer,'bin','webp',['-filter_complex',squareFilter(),'-map','[out]','-frames:v','1','-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','80','-an']);
