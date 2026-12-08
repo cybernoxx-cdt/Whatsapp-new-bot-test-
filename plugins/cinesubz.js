@@ -421,7 +421,7 @@ async function sendMedia(c, media, episode, index, total, seriesTitle = 'CineSub
   // Try WhatsApp document delivery first. Large remote files can fail during
   // Baileys upload; preserve a usable download link instead of leaving the
   // user with only the "Preparing" status message.
-  await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption);
+  await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, imageFrom([session.detailData, session.detailData?.details, session.detailData?.movie, session.detailItem]));
 }
 async function downloadOne(c, session, option) {
   await react(c, '⬇️');
@@ -430,7 +430,7 @@ async function downloadOne(c, session, option) {
   if (session.mode === 'movie_quality') {
     const fileName = clean(String(media.name || session.title || 'CineSubz Movie').replace(/\.mp4$/i, ''), 150) + '.mp4';
     const caption = '🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) + '\n✦ *GOD VOIP MD*';
-    await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption);
+    await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, imageFrom([episode]));
   } else {
     await sendMedia(c, media, session.episode, 0, 1, session.title);
   }
