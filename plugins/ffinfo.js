@@ -7,7 +7,7 @@ export default {
 
  async run({ text, reply }) {
   const uid = String(text || '').trim();
-  if (!/^\\d{5,20}$/.test(uid)) {
+  if (!/^\d{5,20}$/.test(uid)) {
    return reply('Usage: .ffinfo <Free Fire UID>');
   }
 
