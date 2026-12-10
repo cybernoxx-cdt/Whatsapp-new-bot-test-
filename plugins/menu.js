@@ -1,12 +1,11 @@
 import { sendNativeMenuIntro } from '../lib/menu-media.js';
 
-const ORDER = ['call', 'ai', 'download', 'fun', 'games', 'general', 'group', 'media', 'owner', 'search', 'tools'];
+const ORDER = ['call', 'ai', 'download', 'fun', 'general', 'group', 'media', 'owner', 'search', 'tools'];
 const LABELS = {
   call: '📞 Call Control',
   ai: '🤖 AI & Chat',
   download: '🎬 Movies & Downloads',
   fun: '🎭 Fun & Stickers',
-  games: '🎮 Games',
   general: '📌 General',
   group: '👥 Group Management',
   media: '🎧 Media & Audio',
@@ -16,7 +15,7 @@ const LABELS = {
 };
 const ALIASES = {
   chatbot: 'ai', movie: 'download', movies: 'download', downloader: 'download',
-  game: 'games', groups: 'group', admin: 'group', moderation: 'group',
+  groups: 'group', admin: 'group', moderation: 'group',
   settings: 'owner', audio: 'media', sticker: 'fun', tool: 'tools',
   utility: 'tools', utilities: 'tools', voip: 'call', main: 'general', info: 'general'
 };
@@ -29,8 +28,7 @@ function categoryOf(plugin) {
   const name = String(plugin.name || '').toLowerCase();
   if (/call|vcall|acall/.test(name)) return 'call';
   if (/gemini|deepseek|\bai\b/.test(name)) return 'ai';
-  if (/movie|cinesubz|sinhalasub|modapk|modgame|oldgame|video|yt/.test(name)) return 'download';
-  if (/game|chess|dino|flappy|jet|car/.test(name)) return 'games';
+  if (/movie|cinesubz|sinhalasub|modapk|video|yt/.test(name)) return 'download';
   if (/group|kick|hidetag|antilink/.test(name)) return 'group';
   if (/owner|restart|offline|settings|sudo/.test(name)) return 'owner';
   if (/search|pinterest|npm/.test(name)) return 'search';
