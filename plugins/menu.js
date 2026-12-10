@@ -1,6 +1,6 @@
 import { sendMenuMedia } from '../lib/menu-media.js';
 
-// Zoro MD command menu grouped by plugin category.
+// Zero MD command menu grouped by plugin category.
 export default {
     name: 'menu',
     aliases: ['help', 'commands'],
@@ -34,7 +34,8 @@ export default {
             }).join('\n\n');
 
         const caption = [
-            '📋 *' + (m?.pushName || m?.verifiedBizName || 'User') + ' — Menu*',
+            '👋 Hey ' + (m?.pushName || m?.verifiedBizName || 'there') + '!',
+            '✨ *' + config.botName + ' Command Menu*',
             '',
             '*📞 Auto call*',
             '▫️ `' + prefix + 'call on` — enable auto call',
@@ -48,7 +49,7 @@ export default {
             '',
             commands,
             '',
-            '> ▱ ▰ 𝗭𝗈𝗋𝗈 𝗠𝖣 ▰ ▱',
+            '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
         ].join('\n');
 
         await sendMenuMedia(sock, jid, m, caption);
