@@ -65,7 +65,7 @@ function makeMenuSvg(lines, width, height, topHeight) {
       }
     }
   }
-  return Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="'+height+'"><rect x="0" y="0" width="'+width+'" height="'+height+'" fill="#0b1715"/><rect x="0" y="'+topHeight+'" width="'+width+'" height="'+(height-topHeight)+'" fill="#10513d"/>'+nodes.join('')+'</svg>');
+  return Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="'+height+'"><rect x="0" y="'+topHeight+'" width="'+width+'" height="'+(height-topHeight)+'" fill="#10513d"/>'+nodes.join('')+'</svg>');
 }
 export default {
   name:'menu', aliases:['help','commands'], desc:'Show the complete categorized Zero MD menu',
