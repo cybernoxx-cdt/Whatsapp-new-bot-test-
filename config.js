@@ -1,5 +1,5 @@
 // ============================================================
-// Zoro MD - config.js
+// Zero MD - config.js
 // Secrets are supplied through the runtime environment only.
 // ============================================================
 
