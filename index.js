@@ -47,6 +47,17 @@ function safeLog(level, args) {
         return;
     }
 
+    const closedSignalSession = /Decrypted message with closed session/i.test(joined);
+    if (closedSignalSession) {
+        const key = 'closed-signal-session';
+        const now = Date.now();
+        if (now - (_logSeen.get(key) || 0) > 60000) {
+            _logSeen.set(key, now);
+            _rawWarn('⚠️ [WHATSAPP SESSION] A message referenced a closed encryption session. Keeping current credentials; repeated old-session events are rate-limited in logs.');
+        }
+        return;
+    }
+
     const badMac = /Bad MAC|Failed to decrypt message with any known session/i.test(joined);
     if (badMac) {
         const key = 'bad-mac', now = Date.now();
@@ -393,7 +404,7 @@ async function preloadReactionStickers() {
     await Promise.all(workers);
     console.log(`🎞️ Animated reactions warmed: ${reactionStickerCache.size}/${urls.length}`);
 }
-void preloadReactionStickers().catch(error => console.log('[REACTION PRELOAD]', error?.message || error));
+// Reaction stickers are fetched lazily after command execution to keep startup and replies responsive.
 
 // ================= MESSAGE STYLES =================
 const statusIcon = () => (CALL_ON ? '🟢 *ON*' : '🔴 *OFF*');
@@ -1598,9 +1609,15 @@ async function executeCommand(sock, m) {
         return;
     }
 
-    // Ignore unknown commands only after interactive plain-text replies have
-    // had a chance to reach active plugins. Numeric selections are not commands.
-    if (!plugin && !isCall && !isMenu && !isPing && !isVcall && !isAcall && !isSelf && !isPublic && !isMode) return;
+    // Give feedback for an unrecognized prefixed command instead of silently dropping it.
+    if (!plugin && !isCall && !isMenu && !isPing && !isVcall && !isAcall && !isSelf && !isPublic && !isMode) {
+        if (trimmed.startsWith(prefix)) {
+            await sock.sendMessage(jid, {
+                text: `❓ Unknown command: ${prefix}${name || ''}\\nType ${prefix}menu to view available commands.`
+            }, { quoted: m });
+        }
+        return;
+    }
 
     // Self mode: silently ignore non-owner commands. Keep a compact diagnostic
     // for prefixed commands so a missing reply can be traced to mode/owner gates.
@@ -1608,6 +1625,9 @@ async function executeCommand(sock, m) {
     // of its self/inbox/group mode. Mode restrictions apply to non-owners only.
     if (!isOwner && (!inAllowedChat || BOT_MODE === 'self')) {
         console.log(`${SESSION_LABEL} 🔒 Command blocked (mode=${BOT_MODE}, owner=false, group=${isGroupChat})`);
+        await sock.sendMessage(jid, {
+            text: `🔒 Owner-only mode is enabled (current mode: ${BOT_MODE}).\\nThis command was not run because this sender is not recognized as an owner.`
+        }, { quoted: m }).catch(() => {});
         return;
     }
 
@@ -1615,10 +1635,6 @@ async function executeCommand(sock, m) {
         && ((plugin && !plugin.ownerOnly) || isMenu || isPing || (isCall && arg !== 'on' && arg !== 'off'));
     const allowed = isOwner || publicAllowed;
     if (!allowed) return;
-
-    // Every recognized command uses the same sticker-reaction system.
-    // Keep command replies responsive; sticker generation/upload runs in background.
-    void sendStickerReaction(sock, jid, m.key, name);
 
     const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: m });
 
@@ -1655,6 +1671,10 @@ async function executeCommand(sock, m) {
         } catch (e) {
             console.log(`plugin error (${plugin.name}):`, e.message);
             try { await ctx.reply(`⚠️ *${prefix}${plugin.name}* error: ${e.message}`); } catch {}
+        } finally {
+            // Expensive sticker download/Sharp work starts only after the command
+            // handler has completed, so it cannot delay the user's command reply.
+            setTimeout(() => { void sendStickerReaction(sock, jid, m.key, name); }, 1200).unref?.();
         }
         return;
     }
