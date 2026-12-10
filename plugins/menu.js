@@ -34,7 +34,7 @@ export default {
             }).join('\n\n');
 
         const caption = [
-            '📋 *' + config.botName + ' — Menu*',
+            '📋 *' + (m?.pushName || m?.verifiedBizName || 'User') + ' — Menu*',
             '',
             '*📞 Auto call*',
             '▫️ `' + prefix + 'call on` — enable auto call',
@@ -48,7 +48,6 @@ export default {
             '',
             commands,
             '',
-            '> ✦ ' + config.botName,
         ].join('\n');
 
         await sendMenuMedia(sock, jid, m, caption);
