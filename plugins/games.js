@@ -44,7 +44,10 @@ function startGame(ctx, type) {
 async function playChess(ctx,s,text) {
   const input=text.replace(/^move\s+/,'').trim();
   try {
-    const userMove=s.chess.move(input);
+    const coordinate=input.match(/^([a-h][1-8])([a-h][1-8])([qrbn])?$/i);
+    const userMove=coordinate
+      ? s.chess.move({from:coordinate[1].toLowerCase(),to:coordinate[2].toLowerCase(),promotion:(coordinate[3]||'q').toLowerCase()})
+      : s.chess.move(input);
     if (!userMove) throw new Error('Invalid move');
   } catch {
     await ctx.reply('❌ Invalid chess move. Try a legal move such as `e4`, `Nf3` or `e2e4`.\n\n'+chessBoard(s.chess));
@@ -61,6 +64,7 @@ async function playChess(ctx,s,text) {
 }
 async function play(ctx,s,text) {
   const t=clean(text);
+  s.at=Date.now();
   if (t==='quit'||t==='exit'||t==='stop') { games.delete(key(ctx)); await ctx.reply('🎮 Game ended. Use `.games` to choose another game.'); return true; }
   if (s.type==='chess') return playChess(ctx,s,t);
   if (s.type==='car') {
