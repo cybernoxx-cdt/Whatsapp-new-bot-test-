@@ -452,7 +452,7 @@ const dbOn = () => mongoose.connection.readyState === 1;
 let CALL_ON = config.autoCallDefault;
 let ALWAYS_OFFLINE = true;
 const ALWAYS_OFFLINE_KEY = `alwaysOffline:${SESSION_KEY}`;
-let BOT_MODE = 'self';
+let BOT_MODE = 'inbox';
 let ACTIVE_SOCKET = null;
 let connectNoticeSent = false;
 const DEFAULT_CONNECT_IMAGE = 'https://file.dnuz.top/w2cqgb.jpeg';
