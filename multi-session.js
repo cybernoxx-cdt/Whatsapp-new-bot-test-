@@ -58,6 +58,7 @@ const children = new Map();
 const status = new Map(sessions.map(s => [s.index, 'starting']));
 const restartCounts = new Map(sessions.map(s => [s.index, 0]));
 const terminalReason = new Map();
+const connectedAccounts = new Map();
 const startedAt = new Map();
 const lastHeartbeat = new Map();
 const workerWatchdog = setInterval(() => {
@@ -131,6 +132,22 @@ function launch(session) {
                     ? 'WhatsApp stream conflict; credentials preserved and worker paused'
                     : (/Logged out|loggedOut|statusCode.?401/i.test(line) ? 'WhatsApp logged this device out' : 'Session credentials are invalid or unavailable');
                 status.set(session.index, 'logged_out');
+            }
+            // A different SESSION_ID export can still belong to the same WhatsApp
+            // account. Never let two isolated workers fight over one linked account.
+            const connectedMatch = line.match(/Connected:\\s*([0-9]{6,})(?::[0-9]+)?@s\\.whatsapp\\.net/i);
+            if (connectedMatch) {
+                const account = connectedMatch[1];
+                const existing = connectedAccounts.get(account);
+                if (existing && existing !== session.index) {
+                    authBlocked = true;
+                    authReason = 'Duplicate WhatsApp account is already active in Session ' + existing;
+                    status.set(session.index, 'logged_out');
+                    logSession(session.index, '⛔ Duplicate account detected; stopping this worker to prevent repeated 428 reconnects. Keep this account configured in only one SESSION_ID slot.');
+                    child.kill('SIGTERM');
+                    return;
+                }
+                connectedAccounts.set(account, session.index);
             }
             if (line.includes('BOT_STATE=whatsapp_connected')) status.set(session.index, 'connected');
             else if (line.includes('BOT_STATE=online')) status.set(session.index, 'online');
