@@ -124,7 +124,7 @@ export default {
       '✨ *' + clean(config.botName || 'Zero MD') + ' — Command Center*',
       'Select a category from the native menu below.',
       '',
-      '⏳ Menu categories are generated from the loaded plugins.',
+      '✨ Menu Category Are Loaded Successfully ✨',
       '',
       '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'
     ].join('\n');
