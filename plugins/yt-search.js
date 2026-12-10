@@ -117,6 +117,9 @@ export default {
   },
 
   async onMessage(ctx) {
+    const reply = typeof ctx.reply === 'function'
+      ? ctx.reply
+      : (message) => ctx.sock.sendMessage(ctx.jid, { text: message }, { quoted: ctx.m });
     const key = getPluginSessionKey(ctx);
     const record = searches.get(key);
     if (!record) return false;
@@ -131,12 +134,12 @@ export default {
 
     const selected = record.results[Number(match[1]) - 1];
     if (!selected) {
-      await ctx.reply('Invalid selection. Reply with a number from 1 to ' + record.results.length + '.');
+      await reply('Invalid selection. Reply with a number from 1 to ' + record.results.length + '.');
       return true;
     }
 
     searches.delete(key);
-    await ctx.reply(
+    await reply(
       '🎬 SELECTED VIDEO\n' + selected.title +
       '\n👤 ' + selected.channel +
       '\n\nhttps://youtu.be/' + selected.id +
