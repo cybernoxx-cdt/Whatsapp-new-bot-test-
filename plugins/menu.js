@@ -1,49 +1,130 @@
-import { sendMenuMedia } from '../lib/menu-media.js';
+const CATEGORY_ORDER = [
+  'call', 'ai', 'download', 'fun', 'games', 'general',
+  'group', 'media', 'owner', 'search', 'tools'
+];
 
-const LABELS = {
-  ai:'🤖 AI & Chat', download:'🎬 Movies & Downloads', movies:'🎬 Movies',
-  tools:'🛠️ Tools', media:'🎧 Media & Audio', sticker:'🎨 Stickers',
-  games:'🎮 Games', fun:'🎭 Fun', group:'👥 Group Management',
-  owner:'👑 Owner Controls', search:'🔎 Search', utility:'🧰 Utilities',
-  main:'⚙️ Main', general:'📌 General'
+const CATEGORY_LABELS = {
+  call: '📞 CALL CONTROL',
+  ai: '🤖 AI & Chat',
+  download: '🎬 Movies & Downloads',
+  movies: '🎬 Movies & Downloads',
+  fun: '🎭 Fun',
+  games: '🎮 Games',
+  general: '📌 General',
+  group: '👥 Group Management',
+  media: '🎧 Media & Audio',
+  sticker: '🎭 Fun',
+  owner: '👑 Owner Controls',
+  search: '🔎 Search',
+  tools: '🛠️ Tools',
+  utility: '🛠️ Tools',
+  main: '📌 General'
 };
-const commandLine = (p,prefix) => '▫️ `'+prefix+p.name+'`'+((p.aliases||[]).length?'  ('+p.aliases.map(a=>'`'+prefix+a+'`').join(', ')+')':'')+' — '+(p.desc||'No description');
+
+const CATEGORY_ALIASES = {
+  ai: 'ai', chatbot: 'ai',
+  movie: 'download', movies: 'download', download: 'download', downloader: 'download',
+  game: 'games', games: 'games',
+  group: 'group', groups: 'group', admin: 'group', moderation: 'group',
+  owner: 'owner', settings: 'owner',
+  search: 'search',
+  media: 'media', audio: 'media', sticker: 'fun', fun: 'fun',
+  tool: 'tools', tools: 'tools', utility: 'tools', utilities: 'tools',
+  call: 'call', voip: 'call',
+  general: 'general', main: 'general', info: 'general', menu: 'general'
+};
+
+const EXCLUDED = new Set([
+  'menu', 'allcmds', 'xnxx', 'hentai', 'porn', 'adult', 'nsfw'
+]);
+
+function categoryOf(plugin) {
+  const raw = String(plugin.category || 'general').toLowerCase().trim();
+  if (CATEGORY_ALIASES[raw]) return CATEGORY_ALIASES[raw];
+  const name = String(plugin.name || '').toLowerCase();
+  if (/call|vcall|acall/.test(name)) return 'call';
+  if (/deepseek|gemini|ai|wormgpt|tts|sinhala/.test(name)) return 'ai';
+  if (/movie|cinesubz|sinhalasub|modapk|modgame|oldgame|video|yt/.test(name)) return 'download';
+  if (/game|chess|dino|flappy|jet|car/.test(name)) return 'games';
+  if (/group|kick|hidetag|antilink/.test(name)) return 'group';
+  if (/owner|restart|offline|settings|sudo/.test(name)) return 'owner';
+  if (/search|pinterest|npm/.test(name)) return 'search';
+  if (/sticker|saudio|sa2/.test(name)) return 'fun';
+  if (/convert|audio|voice|media|tourl|link/.test(name)) return 'media';
+  if (/alive|ping|info|jid|privacy|runtime|save|setpp|upstatus|vv|forward|antidelete/.test(name)) return 'general';
+  return 'tools';
+}
+
+function commandLine(plugin, prefix) {
+  const aliases = (plugin.aliases || [])
+    .filter(alias => !EXCLUDED.has(String(alias).toLowerCase()))
+    .map(alias => '`' + prefix + alias + '`')
+    .join(', ');
+  return '▫️ `' + prefix + plugin.name + '`' +
+    (aliases ? '  (' + aliases + ')' : '') +
+    ' — ' + String(plugin.desc || 'No description').replace(/[\r\n]+/g, ' ').trim();
+}
+
 export default {
-  name:'menu', aliases:['help','commands'], desc:'Show categorized Zero MD command menu', category:'menu', ownerOnly:false,
-  async run({config,prefix,state,sock,jid,m}) {
-    const plugins=state.plugins||[];
-    const groups=new Map();
-    for(const p of plugins) {
-      if(!p?.name||p.hidden||['menu','allcmds','xnxx'].includes(p.name)) continue;
-      const cat=String(p.category||'general').toLowerCase();
-      if(!groups.has(cat)) groups.set(cat,[]);
-      groups.get(cat).push(p);
+  name: 'menu',
+  aliases: ['help', 'commands'],
+  desc: 'Show the complete categorized Zero MD command menu',
+  category: 'menu',
+  ownerOnly: false,
+
+  async run({ config, prefix, state, sock, jid, m }) {
+    const plugins = (state.plugins || [])
+      .filter(plugin => plugin?.name && !plugin.hidden &&
+        !EXCLUDED.has(String(plugin.name).toLowerCase()))
+      .filter(plugin => !['adult', 'nsfw', 'hentai', 'porn'].includes(String(plugin.category || '').toLowerCase()));
+
+    const groups = new Map();
+    for (const plugin of plugins) {
+      const category = categoryOf(plugin);
+      if (!groups.has(category)) groups.set(category, []);
+      groups.get(category).push(plugin);
     }
-    const caller=m?.pushName||m?.verifiedBizName||'there';
-    const header=[
-      '👋 Hey '+caller+'!',
-      '✨ *'+config.botName+' — Command Center*',
-      '',
+
+    const caller = String(m?.pushName || m?.verifiedBizName || 'there').replace(/[\r\n]+/g, ' ').trim();
+    const sections = [
+      '👋 Hey ' + caller + '!',
+      '✨ *' + config.botName + ' — Command Center*',
+      ''
+    ];
+
+    const callLines = [
       '*📞 CALL CONTROL*',
-      '▫️ `'+prefix+'call on` — Enable auto call',
-      '▫️ `'+prefix+'call off` — Disable auto call',
-      '▫️ `'+prefix+'call` — Check call status',
-      '',
-      '📚 Full command list: `'+prefix+'allcmds`',
-      '',
-      '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'
-    ].join('\n');
-    await sendMenuMedia(sock,jid,m,header,{gif:false});
-    for(const [cat,list] of [...groups.entries()].sort(([a],[b])=>a.localeCompare(b))) {
-      const lines=list.sort((a,b)=>a.name.localeCompare(b.name)).map(p=>commandLine(p,prefix));
-      const chunks=[];
-      let current='*'+(LABELS[cat]||cat.toUpperCase())+'*';
-      for(const line of lines) {
-        if(current.length+line.length+1>3200) { chunks.push(current); current='*'+(LABELS[cat]||cat.toUpperCase())+'* (continued)'; }
-        current+='\n'+line;
-      }
-      if(current) chunks.push(current);
-      for(const chunk of chunks) await sock.sendMessage(jid,{text:chunk},{quoted:m});
+      '▫️ `' + prefix + 'call on` — Enable auto call',
+      '▫️ `' + prefix + 'call off` — Disable auto call',
+      '▫️ `' + prefix + 'call` — Check call status'
+    ];
+    sections.push(...callLines, '');
+
+    const ordered = [...groups.entries()].sort(([a], [b]) => {
+      const ai = CATEGORY_ORDER.indexOf(a);
+      const bi = CATEGORY_ORDER.indexOf(b);
+      return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi) || a.localeCompare(b);
+    });
+
+    for (const [category, list] of ordered) {
+      const label = CATEGORY_LABELS[category] || '🛠️ ' + category.toUpperCase();
+      sections.push('*' + label + '*');
+      list.sort((a, b) => a.name.localeCompare(b.name));
+      for (const plugin of list) sections.push(commandLine(plugin, prefix));
+      sections.push('');
     }
+
+    sections.push('📚 Full command list: `' + prefix + 'allcmds`', '');
+    sections.push('> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
+    const menuText = sections.join('\n');
+
+    // Keep the branded image, but send the full menu as ONE text message.
+    // This prevents each category being delivered as a separate fragmented message.
+    try {
+      await sock.sendMessage(jid, { image: await (await import('../lib/menu-media.js')).getMenuImage?.() }, { quoted: m });
+    } catch {
+      // The text menu is the important part; image delivery is optional.
+    }
+    await sock.sendMessage(jid, { text: menuText }, { quoted: m });
   }
 };
