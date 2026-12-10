@@ -1,5 +1,5 @@
 // ============================================================
-// GOD VOIP MD - config.js
+// Zoro MD - config.js
 // Secrets are supplied through the runtime environment only.
 // ============================================================
 
