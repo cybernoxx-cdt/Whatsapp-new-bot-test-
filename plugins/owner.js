@@ -47,7 +47,6 @@ export default {
                 { text: '🔗 Copy WhatsApp Link', copy: waLink },
                 { text: '💬 Open WhatsApp', url: waLink },
                 { text: '🏓 Ping Test', id: `${prefix}ping` },
-                ...(config.repoUrl ? [{ text: '🌐 Open GitHub', url: config.repoUrl }] : []),
             ],
         }, { quoted: m });
     },
