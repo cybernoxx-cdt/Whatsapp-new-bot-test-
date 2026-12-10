@@ -416,7 +416,7 @@ const MENU_TEXT = () => [
     `▫️ \`${prefix}tourl\` — Save replied media URL`,
     `▫️ \`${prefix}c-ping\` — Check call system speed`,
     '',
-    `> ✦ ${config.botName}`,
+    `> ${config.botName}`,
 ].join('\n');
 
 const STATUS_TEXT = () =>
