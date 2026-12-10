@@ -94,8 +94,11 @@ setInterval(() => console.log('BOT_HEARTBEAT'), 30000).unref();
 // ================= SETTINGS =================
 const { prefix, texts } = config;
 // Concurrent call limit: CALL_LIMIT env > config.voip.maxConcurrentCalls (default 10, hard cap 50)
-const configuredCallLimit = Number(process.env.CALL_LIMIT || config.voip?.maxConcurrentCalls || 10);
-const MAX_CONCURRENT_CALLS = Math.min(50, Math.max(1, Math.floor(configuredCallLimit) || 1));
+const configuredCallLimit = Number(process.env.CALL_LIMIT || config.voip?.maxConcurrentCalls || 1);
+// Keep one VoIP call per linked device. High parallel signaling is intentionally disabled.
+const MAX_CONCURRENT_CALLS = 1;
+let lastManualDialAt = 0;
+const MANUAL_DIAL_COOLDOWN_MS = 30000;
 const clean = (n) => String(n).replace(/[^0-9]/g, '');
 const NUMBER = clean(config.number);
 const OWNER_NUMBER_LIST = String(process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || '').split(/[ ,;]+/).map(clean).filter(Boolean);
@@ -1313,6 +1316,13 @@ async function dialOut(kind, number, url) {
 }
 
 async function handleDial(sock, m, jid, kind, rawArgs, reply) {
+    const now = Date.now();
+    const remaining = MANUAL_DIAL_COOLDOWN_MS - (now - lastManualDialAt);
+    if (remaining > 0) {
+        await reply(`⏳ Please wait ${Math.ceil(remaining / 1000)}s before starting another outgoing call. This protects the linked session from rapid call signaling.`);
+        return;
+    }
+    lastManualDialAt = now;
     const label = kind === 'video' ? 'Video' : 'Audio';
     const cmd = kind === 'video' ? 'vcall' : 'acall';
     const input = rawArgs.join(' ').trim();
@@ -1962,7 +1972,9 @@ async function start() {
         if (connection === 'close') {
             const closeCode = lastDisconnect?.error?.output?.statusCode ?? lastDisconnect?.error?.statusCode ?? 'unknown';
             const closeReason = String(lastDisconnect?.error?.message || 'socket closed').slice(0, 140);
-            console.log(`${SESSION_LABEL} 🔌 Connection closed (code=${closeCode}, reason=${closeReason})`);
+            const wsCode = lastDisconnect?.error?.data?.wsCode ?? lastDisconnect?.error?.output?.payload?.statusCode ?? 'unknown';
+            const wsReason = String(lastDisconnect?.error?.data?.wsReason || lastDisconnect?.error?.output?.payload?.message || '').slice(0, 140);
+            console.log(`${SESSION_LABEL} 🔌 Connection closed (code=${closeCode}, wsCode=${wsCode}, reason=${closeReason}, wsReason=${wsReason || 'n/a'})`);
             console.log('BOT_STATE=reconnecting');
             if (connectedAt && Date.now() - connectedAt >= 5 * 60 * 1000) reconnectAttempts = 0;
             connectedAt = 0;
@@ -1995,7 +2007,11 @@ async function start() {
                 process.exit(1);
             }
             if (code === DisconnectReason.loggedOut) {
-                console.log(`${SESSION_LABEL} ❌ WhatsApp logged out this session. Preserving stored credentials for recovery; replace the matching SESSION_ID secret only if the session is genuinely revoked.`);
+                console.log(`${SESSION_LABEL} ❌ WhatsApp revoked this linked session (401). Credentials are preserved; automatic relinking is intentionally disabled. A server-side logout cannot be overridden by bot code.`);
+                process.exit(1);
+            }
+            if (code === DisconnectReason.connectionReplaced) {
+                console.log(`${SESSION_LABEL} ⛔ WhatsApp reports this session is active elsewhere (440 connectionReplaced). Credentials are preserved and reconnect is stopped to avoid a reconnect conflict loop. Stop the other runner/device first.`);
                 process.exit(1);
             }
             // pair කරන්න කලින් code එක expire වුණොත් අලුත් එකක් (උපරිම ${MAX_PAIR_CODES} වතාවක්)
