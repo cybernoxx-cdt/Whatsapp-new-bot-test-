@@ -478,12 +478,9 @@ async function loadSettings() {
 }
 
 async function setAlwaysOffline(v) {
+    if (!dbOn()) throw new Error('MongoDB is not connected; this session setting cannot be saved.');
     ALWAYS_OFFLINE = !!v;
-    if (dbOn()) {
-        await Setting.findOneAndUpdate({ key: ALWAYS_OFFLINE_KEY }, { value: ALWAYS_OFFLINE }, { upsert: true });
-    } else {
-        console.log(`${SESSION_LABEL} ⚠️ Always Offline is active but cannot be persisted without MongoDB.`);
-    }
+    await Setting.findOneAndUpdate({ key: ALWAYS_OFFLINE_KEY }, { value: ALWAYS_OFFLINE }, { upsert: true });
     if (ACTIVE_SOCKET) {
         if (ALWAYS_OFFLINE) {
             if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
