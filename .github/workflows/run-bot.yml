@@ -148,6 +148,11 @@ jobs:
             exit_code=$?
             set -e
 
+            if [ "$exit_code" -eq 78 ]; then
+              echo "[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] ⛔ Authentication/stream conflict is terminal. Automatic restart is disabled to prevent repeated WhatsApp socket conflicts."
+              exit 0
+            fi
+
             echo "[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] Bot process exited (code: ${exit_code}). Restarting in ${delay}s..."
             sleep "$delay"
 
