@@ -121,7 +121,7 @@ export default {
     // Keep the branded image, but send the full menu as ONE text message.
     // This prevents each category being delivered as a separate fragmented message.
     try {
-      await sock.sendMessage(jid, { image: await (await import('../lib/menu-media.js')).getMenuImage?.() }, { quoted: m });
+      await sock.sendMessage(jid, { image: await getMenuImage(), mimetype: 'image/jpeg' }, { quoted: m });
     } catch {
       // The text menu is the important part; image delivery is optional.
     }
