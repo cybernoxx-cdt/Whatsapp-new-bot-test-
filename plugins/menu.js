@@ -28,7 +28,7 @@ function categoryOf(plugin) {
   if (ALIASES[raw]) return ALIASES[raw];
   const name = String(plugin.name || '').toLowerCase();
   if (/call|vcall|acall/.test(name)) return 'call';
-  if (/gemini|deepseek|\\bai\\b/.test(name)) return 'ai';
+  if (/gemini|deepseek|\bai\b/.test(name)) return 'ai';
   if (/movie|cinesubz|sinhalasub|modapk|modgame|oldgame|video|yt/.test(name)) return 'download';
   if (/game|chess|dino|flappy|jet|car/.test(name)) return 'games';
   if (/group|kick|hidetag|antilink/.test(name)) return 'group';
@@ -38,7 +38,7 @@ function categoryOf(plugin) {
   if (/convert|audio|voice|media|tourl|link|tts|sinhala/.test(name)) return 'media';
   return 'general';
 }
-const clean = value => String(value || '').replace(/[\\r\\n\\t]+/g, ' ').replace(/\\s+/g, ' ').trim();
+const clean = value => String(value || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
 const safeName = value => clean(value).slice(0, 60) || 'there';
 
 function makeGroups(plugins) {
@@ -78,9 +78,9 @@ function buildSubmenu(key, groups, prefix, botName) {
     lines.push('▫️ `' + prefix + 'call off`');
   }
   for (const plugin of commands) lines.push('▫️ `' + prefix + clean(plugin.name) + '`');
-  if (lines.length === 3) lines.push('No commands in this category yet.');
+  if (commands.length === 0 && key !== 'call') lines.push('No commands in this category yet.');
   lines.push('', '╰━━〔 ' + clean(botName || 'Zero MD') + ' 〕━━╯');
-  return lines.join('\\n');
+  return lines.join('\n');
 }
 
 export default {
@@ -127,7 +127,7 @@ export default {
       '⏳ Menu categories are generated from the loaded plugins.',
       '',
       '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'
-    ].join('\\n');
+    ].join('\n');
 
     await sendNativeMenuIntro(sock, jid, m, caption, sections);
   }
