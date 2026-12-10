@@ -4,7 +4,7 @@
 // ============================================================
 
 export default {
-    botName: '𝗭𝗈𝗋𝗈 𝗠𝖣',
+    botName: '𝗭𝖾𝗋𝗈 𝗠𝖣',
     version: '1.0.1',
     ownerName: 'Shavendra Dampriya',
     developerName: 'Shavendra Dampriya',
@@ -60,7 +60,7 @@ export default {
     texts: {
         fail: '⚠️ Call media playback failed. Media URL එක සහ FFmpeg/ffprobe logs පරීක්ෂා කරන්න.',
         ownerOnly: '🔒 Owner only.',
-        footer: '> 𝗭𝗈𝗋𝗈 𝗠𝖣',
+        footer: '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
     },
 
     voip: {
