@@ -130,10 +130,7 @@ export default {
       list.sort((a, b) => String(a.name).localeCompare(String(b.name)));
       for (const plugin of list) {
         // Only primary command names are shown. No aliases or parentheses.
-        lines.push(
-          '▫️ `' + prefix + cleanText(plugin.name) + '` — ' +
-          cleanText(plugin.desc)
-        );
+        lines.push('▫️ `' + prefix + cleanText(plugin.name) + '`');
       }
       lines.push('');
     }
@@ -142,7 +139,8 @@ export default {
 
     const menuText = lines.join('\n').replace(/\n{3,}/g, '\n\n');
 
-    // Text-only menu: one WhatsApp message, no image, no caption, no split pages.
-    await sock.sendMessage(jid, { text: menuText }, { quoted: m });
+    // Restore the original three-part menu delivery: image, one clean text menu,
+    // then the voice note. The text menu is never split into multiple messages.
+    await sendMenuMedia(sock, jid, m, menuText, { gif: false, voice: true });
   }
 };
