@@ -5,7 +5,7 @@ export default {
  category: 'search',
  ownerOnly: false,
 
- async run({ text, reply }) {
+ async run({ sock, jid, m, text, reply }) {
   const uid = String(text || '').trim();
   if (!/^\d{5,20}$/.test(uid)) {
    return reply('Usage: .ffinfo <Free Fire UID>');
@@ -95,20 +95,46 @@ export default {
    ];
 
    const visuals = data.visuals || {};
-   const links = [
-    visuals.avatar_url ? '🖼️ *Avatar:* ' + visuals.avatar_url : '',
-    visuals.head_pic_url ? '🧑 *Head:* ' + visuals.head_pic_url : '',
-    visuals.banner_url ? '🎨 *Banner:* ' + visuals.banner_url : '',
-    pet.icon_url ? '🐾 *Pet Icon:* ' + pet.icon_url : '',
-    br.icon_url ? '🏆 *BR Rank Icon:* ' + br.icon_url : '',
-    cs.icon_url ? '⚔️ *CS Rank Icon:* ' + cs.icon_url : ''
-   ].filter(Boolean);
+   const imageItems = [];
+   const addImage = (url, caption) => {
+    if (typeof url !== 'string' || !/^https:\/\//i.test(url)) return;
+    if (imageItems.some(item => item.image.url === url)) return;
+    imageItems.push({ image: { url }, caption });
+   };
 
-   if (links.length) {
-    lines.push('', '*PROFILE IMAGES*', ...links);
+   addImage(visuals.avatar_url, '🖼️ Player Avatar');
+   addImage(visuals.head_pic_url, '🧑 Head');
+   addImage(visuals.banner_url, '🎨 Profile Banner');
+   addImage(pet.icon_url, '🐾 Pet');
+   addImage(br.icon_url, '🏆 BR Rank');
+   addImage(cs.icon_url, '⚔️ CS Rank');
+   clothes.forEach((item, index) => addImage(item?.icon, '👕 Equipped Clothes ' + (index + 1) + ' • ID: ' + safe(item?.id)));
+   weapons.forEach((item, index) => addImage(item?.icon, '🔫 Weapon Skin ' + (index + 1) + ' • ID: ' + safe(item?.id)));
+
+   if (imageItems.length) {
+    lines.push('', '🖼️ *PROFILE ALBUM:* ' + imageItems.length + ' images');
    }
 
-   return reply(lines.join('\n'));
+   await reply(lines.join('\n'));
+
+   if (imageItems.length) {
+    const albumCaption = '🎮 *FREE FIRE PROFILE ALBUM*\n'
+     + '👤 ' + safe(account.nickname) + '\n'
+     + '🆔 UID: ' + safe(data.uid, uid) + '\n'
+     + '🌍 ' + safe(account.region) + ' • Level ' + safe(account.level)
+     + '\n\n> ✦ Zero MD';
+    imageItems[0].caption = albumCaption + '\n\n' + imageItems[0].caption;
+
+    if (imageItems.length === 1) {
+     await sock.sendMessage(jid, {
+      image: imageItems[0].image,
+      caption: imageItems[0].caption,
+     }, { quoted: m });
+    } else {
+     await sock.sendMessage(jid, { album: imageItems.slice(0, 15) }, { quoted: m });
+    }
+   }
+   return;
   } catch (error) {
    const message = error?.name === 'TimeoutError' || error?.name === 'AbortError'
     ? 'API request timed out. Please try again shortly.'
