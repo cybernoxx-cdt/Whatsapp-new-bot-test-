@@ -1,4 +1,4 @@
-# GOD VOIP MD
+# ▱ ▰ 𝗭𝗈𝗋𝗈 𝗠𝖣 ▰ ▱
 
 > **Runtime:** Node.js 20 · Baileys fork `@dnuzi/baileys@0.1.3` (pinned — do not upgrade without re-testing call handling).
 > **Call limit:** at most 10 concurrent calls (`MAX_CONCURRENT_CALLS`); the limit is a hard cap and cannot exceed 50.
