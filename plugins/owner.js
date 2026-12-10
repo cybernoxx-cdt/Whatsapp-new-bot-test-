@@ -21,7 +21,7 @@ export default {
             `ORG:${config.botName};`,
             `TEL;type=CELL;type=VOICE;waid=${number}:+${number}`,
             'END:VCARD',
-        ].join('\\n');
+        ].join('\n');
 
         await sock.sendMessage(
             jid,
@@ -40,7 +40,7 @@ export default {
                 '*Choose an action below:*',
                 '',
                 config.texts.footer,
-            ].join('\\n'),
+            ].join('\n'),
             footer: `Developed By ${config.developerName || 'Shavendra Dampriya'}`,
             nativeFlow: [
                 { text: '📋 Copy Owner Number', copy: `+${number}` },
