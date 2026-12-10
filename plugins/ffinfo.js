@@ -108,7 +108,7 @@ export default {
     lines.push('', '*PROFILE IMAGES*', ...links);
    }
 
-   return reply(lines.join('\\n'));
+   return reply(lines.join('\n'));
   } catch (error) {
    const message = error?.name === 'TimeoutError' || error?.name === 'AbortError'
     ? 'API request timed out. Please try again shortly.'
