@@ -1,3 +1,5 @@
+import { sendMenuMedia } from '../lib/menu-media.js';
+
 const ORDER = [
   'call', 'ai', 'download', 'fun', 'games', 'general',
   'group', 'media', 'owner', 'search', 'tools'
