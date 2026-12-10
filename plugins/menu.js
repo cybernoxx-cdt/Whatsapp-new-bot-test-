@@ -120,7 +120,18 @@ export default {
     sections.push('> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
     const menuText = sections.join('\n');
 
-    // Image and full command list are sent together as one image-caption message.
-    await sendMenuMedia(sock, jid, m, menuText, { gif: false });
+    // Put the opening menu in the image caption, then send at most one continuation
+    // because WhatsApp applies a shorter limit to image captions than text messages.
+    const captionLimit = 1000;
+    let caption = menuText;
+    let continuation = '';
+    if (menuText.length > captionLimit) {
+      let cut = menuText.lastIndexOf('\\n', captionLimit);
+      if (cut < 300) cut = captionLimit;
+      caption = menuText.slice(0, cut).trimEnd();
+      continuation = menuText.slice(cut).trim();
+    }
+    await sendMenuMedia(sock, jid, m, caption, { gif: false, voice: false });
+    if (continuation) await sock.sendMessage(jid, { text: continuation }, { quoted: m });
   }
 };
