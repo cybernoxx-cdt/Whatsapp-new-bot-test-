@@ -56,14 +56,38 @@ function makeGroups(plugins) {
 }
 
 function categoryRows(groups, prefix) {
-  return [...groups.entries()]
+  const rows = [{
+    title: '📚 All Commands',
+    description: 'View every command with its details',
+    rowId: prefix + 'menu all'
+  }];
+  rows.push(...[...groups.entries()]
     .filter(([key, list]) => list.length || key === 'call')
     .sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b))
     .map(([key, list]) => ({
       title: LABELS[key] || key,
       description: key === 'call' ? 'Call settings and controls' : String(list.length) + ' commands',
       rowId: prefix + 'menu ' + key
-    }));
+    })));
+  return rows;
+}
+
+function buildAllCommands(plugins, prefix, botName) {
+  const lines = [
+    '╭━━〔 📚 ALL COMMANDS 〕━━╮',
+    '',
+    'Every available command with its details:',
+    ''
+  ];
+  for (const plugin of plugins) {
+    const name = clean(plugin.name);
+    const details = clean(plugin.desc || plugin.description || 'No description available.');
+    lines.push('▫️ ' + details);
+    lines.push('   `' + prefix + name + '`');
+    lines.push('');
+  }
+  lines.push('╰━━〔 ' + clean(botName || 'Zero MD') + ' 〕━━╯');
+  return lines.join('\\n');
 }
 
 function buildSubmenu(key, groups, prefix, botName) {
@@ -102,6 +126,12 @@ export default {
     const category = ALIASES[selected] || selected;
 
     if (selected) {
+      if (selected === 'all' || selected === 'allcmd' || selected === 'allcmds') {
+        return sock.sendMessage(jid, {
+          text: buildAllCommands(plugins, prefix, config.botName),
+          footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'
+        }, { quoted: m });
+      }
       if (!LABELS[category] || !groups.has(category)) {
         return reply('❌ Invalid category. Type ' + prefix + 'menu to open categories.');
       }
