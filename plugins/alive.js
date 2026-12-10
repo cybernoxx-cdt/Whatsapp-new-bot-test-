@@ -79,7 +79,7 @@ export default {
             await sock.sendMessage(jid, {
                 audio,
                 mimetype: 'audio/mpeg',
-                ptt: false,
+                ptt: true,
             }, { quoted: m });
         } catch (error) {
             console.warn('[ALIVE AUDIO] Download/send failed:', error?.message || error);
