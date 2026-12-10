@@ -68,14 +68,14 @@ async function downloadAsset(url, maxBytes) {
 export default {
     name: 'alive',
     aliases: ['online', 'bot'],
-    desc: 'Show Zoro MD online status',
+    desc: 'Show Zero MD online status',
     ownerOnly: false,
 
     async run({ sock, jid, m, config, prefix, state }) {
         const number = String(config.number || '').replace(/[^0-9]/g, '');
         const waLink = config.ownerUrl || (number ? `https://wa.me/${number}` : '');
         const caption = [
-            `╭━━━〔 🟢 ${config.botName} 〕━━━╮`,
+            `╭━━━〔 ▰▱ 🟢 ${config.botName} ▰▱ 〕━━━╮`,
             '',
             '       ✨ *SYSTEM STATUS: ONLINE*',
             '',
