@@ -98,8 +98,8 @@ export default {
    const imageItems = [];
    const addImage = (url, caption) => {
     if (typeof url !== 'string' || !/^https:\/\//i.test(url)) return;
-    if (imageItems.some(item => item.image.url === url)) return;
-    imageItems.push({ image: { url }, caption });
+    if (imageItems.some(item => item.url === url)) return;
+    imageItems.push({ url, caption });
    };
 
    addImage(visuals.avatar_url, '🖼️ Player Avatar');
@@ -109,29 +109,49 @@ export default {
    addImage(br.icon_url, '🏆 BR Rank');
    addImage(cs.icon_url, '⚔️ CS Rank');
    clothes.forEach((item, index) => addImage(item?.icon, '👕 Equipped Clothes ' + (index + 1) + ' • ID: ' + safe(item?.id)));
-   weapons.forEach((item, index) => addImage(item?.icon, '🔫 Weapon Skin ' + (index + 1) + ' • ID: ' + safe(item?.id)));
-
+   weapons.forEach((item, index) => addImage(item?.icon, '🔫 Weapon Skin ' + (index + 1) + ' • ID: ' + safe(item?.id)));   
    if (imageItems.length) {
     lines.push('', '🖼️ *PROFILE ALBUM:* ' + imageItems.length + ' images');
    }
 
-   await reply(lines.join('\n'));
+   await reply(lines.join('\\n'));
 
    if (imageItems.length) {
-    const albumCaption = '🎮 *FREE FIRE PROFILE ALBUM*\n'
-     + '👤 ' + safe(account.nickname) + '\n'
-     + '🆔 UID: ' + safe(data.uid, uid) + '\n'
+    const albumCaption = '🎮 *FREE FIRE PROFILE ALBUM*\\n'
+     + '👤 ' + safe(account.nickname) + '\\n'
+     + '🆔 UID: ' + safe(data.uid, uid) + '\\n'
      + '🌍 ' + safe(account.region) + ' • Level ' + safe(account.level)
-     + '\n\n> ✦ Zero MD';
-    imageItems[0].caption = albumCaption + '\n\n' + imageItems[0].caption;
+     + '\\n\\n> ✦ Zero MD';
+    imageItems[0].caption = albumCaption + '\\n\\n' + imageItems[0].caption;
 
-    if (imageItems.length === 1) {
-     await sock.sendMessage(jid, {
-      image: imageItems[0].image,
-      caption: imageItems[0].caption,
-     }, { quoted: m });
+    const downloaded = await Promise.all(imageItems.slice(0, 15).map(async item => {
+     try {
+      const imageResponse = await fetch(item.url, {
+       headers: { Accept: 'image/*', 'User-Agent': 'Mozilla/5.0 ZeroMD/1.0' },
+       signal: AbortSignal.timeout(12000),
+      });
+      if (!imageResponse.ok) {
+       console.warn('[FFINFO] Skipping image:', imageResponse.status, item.url);
+       return null;
+      }
+      const type = imageResponse.headers.get('content-type') || '';
+      if (!type.toLowerCase().startsWith('image/')) return null;
+      const bytes = Buffer.from(await imageResponse.arrayBuffer());
+      if (!bytes.length || bytes.length > 8 * 1024 * 1024) return null;
+      return { image: bytes, caption: item.caption };
+     } catch (imageError) {
+      console.warn('[FFINFO] Image download failed:', imageError?.message || imageError);
+      return null;
+     }
+    }));
+    const readyImages = downloaded.filter(Boolean);
+
+    if (readyImages.length === 1) {
+     await sock.sendMessage(jid, { image: readyImages[0].image, caption: readyImages[0].caption }, { quoted: m });
+    } else if (readyImages.length > 1) {
+     await sock.sendMessage(jid, { album: readyImages }, { quoted: m });
     } else {
-     await sock.sendMessage(jid, { album: imageItems.slice(0, 15) }, { quoted: m });
+     await reply('⚠️ Player details loaded, but the image host did not provide any valid profile images.');
     }
    }
    return;
