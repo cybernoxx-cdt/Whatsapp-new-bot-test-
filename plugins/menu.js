@@ -1,3 +1,5 @@
+import { sendMenuMedia } from '../lib/menu-media.js';
+
 const CATEGORY_ORDER = [
   'call', 'ai', 'download', 'fun', 'games', 'general',
   'group', 'media', 'owner', 'search', 'tools'
@@ -118,13 +120,7 @@ export default {
     sections.push('> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
     const menuText = sections.join('\n');
 
-    // Keep the branded image, but send the full menu as ONE text message.
-    // This prevents each category being delivered as a separate fragmented message.
-    try {
-      await sock.sendMessage(jid, { image: await getMenuImage(), mimetype: 'image/jpeg' }, { quoted: m });
-    } catch {
-      // The text menu is the important part; image delivery is optional.
-    }
-    await sock.sendMessage(jid, { text: menuText }, { quoted: m });
+    // Image and full command list are sent together as one image-caption message.
+    await sendMenuMedia(sock, jid, m, menuText, { gif: false });
   }
 };
