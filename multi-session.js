@@ -172,8 +172,14 @@ function launch(session) {
         if (authBlocked) {
             status.set(session.index, 'logged_out');
             terminalReason.set(session.index, authReason);
-            logSession(session.index, '⛔ Restart disabled: ' + authReason + '. Replace ' + (session.index === 1 ? 'SESSION_ID' : 'SESSION_ID_' + (session.index - 1)) + ' with a freshly linked session export.');
+            logSession(session.index, '⛔ Restart disabled: ' + authReason + '. Stop any other runner using this WhatsApp account, then manually restart this workflow. Do not relink unless WhatsApp explicitly shows the device was logged out.');
             reportStatus();
+            if (terminalReason.size >= sessions.length) {
+                console.error('⛔ All configured sessions are blocked by authentication/stream conflicts. Exiting with code 78 so the workflow does not restart-loop.');
+                clearInterval(statusTimer);
+                clearInterval(workerWatchdog);
+                process.exit(78);
+            }
             return;
         }
         const uptime = Date.now() - (startedAt.get(session.index) || Date.now());
