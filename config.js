@@ -65,8 +65,9 @@ export default {
 
     voip: {
         logLevel: 'warn',
-        // Max simultaneous calls (outgoing + incoming). Override with CALL_LIMIT env. Hard cap: 50.
-        maxConcurrentCalls: 10,
+        // Conservative single-call mode reduces simultaneous call signaling on one linked device.
+        // Keep this at 1 unless the account has been verified stable with VoIP.
+        maxConcurrentCalls: 1,
         callResolution: '480p',
     },
 
