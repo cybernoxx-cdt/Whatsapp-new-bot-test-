@@ -135,19 +135,19 @@ function launch(session) {
             }
             // A different SESSION_ID export can still belong to the same WhatsApp
             // account. Never let two isolated workers fight over one linked account.
-            const connectedMatch = line.match(/Connected:\\s*([0-9]{6,})(?::[0-9]+)?@s\\.whatsapp\\.net/i);
-            if (connectedMatch) {
-                const account = connectedMatch[1];
-                const existing = connectedAccounts.get(account);
+            const fingerprintMatch = line.match(/BOT_ACCOUNT_FINGERPRINT=([a-f0-9]{16})/i);
+            if (fingerprintMatch) {
+                const fingerprint = fingerprintMatch[1].toLowerCase();
+                const existing = connectedAccounts.get(fingerprint);
                 if (existing && existing !== session.index) {
                     authBlocked = true;
                     authReason = 'Duplicate WhatsApp account is already active in Session ' + existing;
                     status.set(session.index, 'logged_out');
-                    logSession(session.index, '⛔ Duplicate account detected; stopping this worker to prevent repeated 428 reconnects. Keep this account configured in only one SESSION_ID slot.');
+                    logSession(session.index, '⛔ Duplicate WhatsApp account detected; stopping this worker to prevent socket conflicts. Keep this account configured in only one SESSION_ID slot.');
                     child.kill('SIGTERM');
                     return;
                 }
-                connectedAccounts.set(account, session.index);
+                connectedAccounts.set(fingerprint, session.index);
             }
             if (line.includes('BOT_STATE=whatsapp_connected')) status.set(session.index, 'connected');
             else if (line.includes('BOT_STATE=online')) status.set(session.index, 'online');
