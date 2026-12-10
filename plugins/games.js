@@ -35,10 +35,10 @@ function startGame(ctx, type) {
     games.set(id,{type,chess,at:Date.now()});
     return ctx.reply(STARTS.chess+'\\n\\n'+chessBoard(chess)+'\\n\\nYour move (White).');
   }
-  if (type==='car') games.set(id,{type,lane:1,score:0,turn:0});
-  if (type==='dino') games.set(id,{type,score:0,turn:0});
-  if (type==='flappy') games.set(id,{type,height:3,score:0,turn:0});
-  if (type==='jet') games.set(id,{type,lane:1,score:0,lives:3,turn:0});
+  if (type==='car') games.set(id,{type,lane:1,score:0,turn:0,at:Date.now()});
+  if (type==='dino') games.set(id,{type,score:0,turn:0,at:Date.now()});
+  if (type==='flappy') games.set(id,{type,height:3,score:0,turn:0,at:Date.now()});
+  if (type==='jet') games.set(id,{type,lane:1,score:0,lives:3,turn:0,at:Date.now()});
   return ctx.reply(STARTS[type]+'\\n\\n'+(type==='car'?'⬅️ LEFT   🏎️ CENTER   RIGHT ➡️':'')+'\\nGame started! Send your first move.');
 }
 async function playChess(ctx,s,text) {
