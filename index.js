@@ -469,7 +469,15 @@ async function loadSettings() {
             ALWAYS_OFFLINE = typeof offlineSetting?.value === 'boolean' ? offlineSetting.value : true;
             if (!offlineSetting) await Setting.findOneAndUpdate({ key: ALWAYS_OFFLINE_KEY }, { value: true }, { upsert: true });
             const mode = await Setting.findOne({ key: 'botMode' });
-            if (['self', 'inbox', 'group', 'both'].includes(mode?.value)) BOT_MODE = mode.value;
+            const modeConfigured = await Setting.findOne({ key: 'botModeConfigured' });
+            if (modeConfigured?.value === true && ['self', 'inbox', 'group', 'both'].includes(mode?.value)) {
+                BOT_MODE = mode.value;
+            } else {
+                BOT_MODE = ['self', 'inbox', 'group', 'both'].includes(process.env.BOT_MODE)
+                    ? process.env.BOT_MODE : 'inbox';
+                await Setting.findOneAndUpdate({ key: 'botMode' }, { value: BOT_MODE }, { upsert: true });
+                await Setting.findOneAndUpdate({ key: 'botModeConfigured' }, { value: true }, { upsert: true });
+            }
             const connectImage = await Setting.findOne({ key: 'connectImageUrl' });
             const menuImage = await Setting.findOne({ key: 'menuImageUrl' });
             CONNECT_IMAGE_URL = connectImage?.value || DEFAULT_CONNECT_IMAGE;
@@ -477,7 +485,13 @@ async function loadSettings() {
         } else if (fs.existsSync(SETTINGS_FILE)) {
             const j = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
             if (typeof j.autoCall === 'boolean') CALL_ON = j.autoCall;
-            if (['self', 'inbox', 'group', 'both'].includes(j.botMode)) BOT_MODE = j.botMode;
+            if (j.botModeConfigured === true && ['self', 'inbox', 'group', 'both'].includes(j.botMode)) {
+                BOT_MODE = j.botMode;
+            } else {
+                BOT_MODE = ['self', 'inbox', 'group', 'both'].includes(process.env.BOT_MODE)
+                    ? process.env.BOT_MODE : 'inbox';
+                fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...j, botMode: BOT_MODE, botModeConfigured: true }, null, 2));
+            }
             CONNECT_IMAGE_URL = j.connectImageUrl || DEFAULT_CONNECT_IMAGE;
             MENU_IMAGE_URL = j.menuImageUrl || DEFAULT_MENU_IMAGE;
         }
@@ -532,13 +546,16 @@ async function saveImageSettings() {
 }
 
 async function setBotMode(mode) {
-    BOT_MODE = ['self', 'inbox', 'group', 'both'].includes(mode) ? mode : 'self';
+    BOT_MODE = ['self', 'inbox', 'group', 'both'].includes(mode) ? mode : 'inbox';
     try {
-        if (dbOn()) await Setting.findOneAndUpdate({ key: 'botMode' }, { value: BOT_MODE }, { upsert: true });
+        if (dbOn()) {
+            await Setting.findOneAndUpdate({ key: 'botMode' }, { value: BOT_MODE }, { upsert: true });
+            await Setting.findOneAndUpdate({ key: 'botModeConfigured' }, { value: true }, { upsert: true });
+        }
         else {
             fs.mkdirSync('./data', { recursive: true });
             const current = fs.existsSync(SETTINGS_FILE) ? JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) : {};
-            fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, botMode: BOT_MODE }, null, 2));
+            fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, botMode: BOT_MODE, botModeConfigured: true }, null, 2));
         }
     } catch (e) { console.log('Bot mode save error:', e.message); }
     if (ACTIVE_SOCKET) ACTIVE_SOCKET.public = BOT_MODE !== 'self';
@@ -1773,6 +1790,10 @@ async function start() {
         getMessage: async (key) => getCachedMessage(key?.id)?.message,
         browser: ['Ubuntu', 'Chrome', '20.0.04'],
         performanceMode: 'balanced',
+        keepAliveIntervalMs: 15000,
+        connectTimeoutMs: 60000,
+        defaultQueryTimeoutMs: 60000,
+        markOnlineOnConnect: false,
         syncFullHistory: false,
         auth: {
             creds: state.creds,
@@ -1939,7 +1960,7 @@ async function start() {
             const closeReason = String(lastDisconnect?.error?.message || 'socket closed').slice(0, 140);
             console.log(`${SESSION_LABEL} 🔌 Connection closed (code=${closeCode}, reason=${closeReason})`);
             console.log('BOT_STATE=reconnecting');
-            if (connectedAt && Date.now() - connectedAt >= 60000) reconnectAttempts = 0;
+            if (connectedAt && Date.now() - connectedAt >= 5 * 60 * 1000) reconnectAttempts = 0;
             connectedAt = 0;
             // Detach and shut down the old VoIP engine so its calls/slots/listeners
             // cannot leak into the next WhatsApp socket after reconnect.
@@ -1984,7 +2005,7 @@ async function start() {
             starting = false;
             if (!reconnectTimer) {
                 reconnectAttempts++;
-                const delay = getReconnectDelay(reconnectAttempts);
+                const delay = getReconnectDelay(reconnectAttempts, 10000, 180000);
                 console.log(`${SESSION_LABEL} 🔁 Reconnect scheduled in ${Math.ceil(delay / 1000)}s (attempt ${reconnectAttempts})`);
                 reconnectTimer = setTimeout(() => {
                     reconnectTimer = null;
