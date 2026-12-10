@@ -1849,18 +1849,18 @@ async function start() {
                 const selfJid = String(rawSelfJid).replace(/:[0-9]+(?=@)/, '');
                 if (selfJid && selfJid.includes('@')) {
                     const accountNumber = selfJid.split('@')[0].replace(/[^0-9]/g, '');
-                    const connectCaption = `╭━━━〔 ✦ ${config.botName} ✦ 〕━━━╮
+                    const connectCaption = `╭━━━〔 ${config.botName} 〕━━━╮
 ┃
-┃  ✨ 𝗖𝗢𝗡𝗡𝗘𝗖𝗧𝗘𝗗 𝗦𝗨𝗖𝗖𝗘𝗦𝗦𝗙𝗨𝗟𝗟𝗬
+┃     ✨ 𝗖𝗢𝗡𝗡𝗘𝗖𝗧𝗜𝗢𝗡 𝗦𝗨𝗖𝗖𝗘𝗦𝗦
 ┃
-┃  🟢 𝗦𝘁𝗮𝘁𝘂𝘀   : 𝗢𝗡𝗟𝗜𝗡𝗘
-┃  📱 𝗔𝗰𝗰𝗼𝘂𝗻𝘁  : +${accountNumber || 'Connected'}
-┃  🔐 𝗦𝗲𝘀𝘀𝗶𝗼𝗻  : ${SESSION_LABEL.replace(/[\[\]]/g, '')}
-┃  ⚙️ 𝗠𝗼𝗱𝗲     : ${BOT_MODE.toUpperCase()}
+┣ 🟢 𝗦𝗧𝗔𝗧𝗨𝗦     : 𝗢𝗡𝗟𝗜𝗡𝗘
+┣ 📱 𝗔𝗖𝗖𝗢𝗨𝗡𝗧   : +${accountNumber || 'Connected'}
+┣ 🔐 𝗦𝗘𝗦𝗦𝗜𝗢𝗡    : ${SESSION_LABEL.replace(/[\[\]]/g, '')}
+┣ ⚙️ 𝗠𝗢𝗗𝗘       : ${BOT_MODE.toUpperCase()}
 ┃
 ╰━━━━━━━━━━━━━━━━━━━━━━━━╯
 
-       𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 ${config.botName}`;
+       ▱ ▰ 𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 ${config.botName} ▰ ▱`;
                     try {
                         await sock.sendMessage(selfJid, {
                             image: { url: CONNECT_IMAGE_URL },
