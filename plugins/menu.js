@@ -1,6 +1,6 @@
 import { sendMenuMedia } from '../lib/menu-media.js';
 
-// GOD VOIP MD command menu grouped by plugin category.
+// Zoro MD command menu grouped by plugin category.
 export default {
     name: 'menu',
     aliases: ['help', 'commands'],
