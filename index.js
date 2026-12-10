@@ -1,5 +1,5 @@
 // ============================================================
-//  GOD VOIP MD
+//  ▱ ▰ 𝗭𝗈𝗋𝗈 𝗠𝖣 ▰ ▱
 //  Pair code (logs) → session MongoDB එකේ save • Auto call + .vcall / .acall (multi-call, auto convert)
 // ============================================================
 
@@ -94,7 +94,7 @@ const SESSION_KEY = config.sessionKey;
 const AUDIO_URL = String(config.audioUrl || '').trim();
 const VIDEO_URL = String(config.videoUrl || '').trim();
 const SESSION_LABEL = process.env.SESSION_INDEX ? `[Session ${process.env.SESSION_INDEX}]` : '[Session 1]';
-console.log(`${SESSION_LABEL} 🧩 GOD VOIP MD starting`);
+console.log(`${SESSION_LABEL} 🧩 ${config.botName} starting`);
 
 // ================= BAILEYS EXPORTS =================
 const pick = (name) => B[name] ?? B.default?.[name] ?? B.default?.default?.[name];
@@ -1606,7 +1606,7 @@ async function executeCommand(sock, m) {
         }
         await setBotMode(nextMode);
         const labels = { self: 'OWNER ONLY', inbox: 'INBOX ONLY', group: 'GROUP ONLY', both: 'INBOX & GROUP' };
-        return reply(`✅ *Mode updated:* ${labels[BOT_MODE]}\n✦ 𝗚𝖮𝖣 𝗩𝖮𝖨𝖯 𝗠𝖣`);
+        return reply(`✅ *Mode updated:* ${labels[BOT_MODE]}\n\n${texts.footer}`);
     }
 
     if (isVcall || isAcall) {
@@ -1849,7 +1849,7 @@ async function start() {
                 const selfJid = String(rawSelfJid).replace(/:[0-9]+(?=@)/, '');
                 if (selfJid && selfJid.includes('@')) {
                     const accountNumber = selfJid.split('@')[0].replace(/[^0-9]/g, '');
-                    const connectCaption = `╭━━━〔 ✦ GOD VOIP MD ✦ 〕━━━╮
+                    const connectCaption = `╭━━━〔 ✦ ${config.botName} ✦ 〕━━━╮
 ┃
 ┃  ✨ 𝗖𝗢𝗡𝗡𝗘𝗖𝗧𝗘𝗗 𝗦𝗨𝗖𝗖𝗘𝗦𝗦𝗙𝗨𝗟𝗟𝗬
 ┃
@@ -1860,7 +1860,7 @@ async function start() {
 ┃
 ╰━━━━━━━━━━━━━━━━━━━━━━━━╯
 
-       𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 𝗚𝗢𝗗 𝗩𝗢𝗜𝗣 𝗠𝗗`;
+       𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 ${config.botName}\n       Developed By ${config.developerName}`;
                     try {
                         await sock.sendMessage(selfJid, {
                             image: { url: CONNECT_IMAGE_URL },
