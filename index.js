@@ -1636,13 +1636,9 @@ async function executeCommand(sock, m) {
         return;
     }
 
-    // Give feedback for an unrecognized prefixed command instead of silently dropping it.
+    // Ignore unknown prefixed text silently. Only registered commands are executable.
+    // This prevents random dot-prefixed messages from triggering misleading replies.
     if (!plugin && !isCall && !isMenu && !isPing && !isVcall && !isAcall && !isSelf && !isPublic && !isMode) {
-        if (trimmed.startsWith(prefix)) {
-            await sock.sendMessage(jid, {
-                text: `❓ Unknown command: ${prefix}${name || ''}\\nType ${prefix}menu to view available commands.`
-            }, { quoted: m });
-        }
         return;
     }
 
