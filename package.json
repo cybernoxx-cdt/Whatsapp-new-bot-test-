@@ -1,7 +1,7 @@
 {
-  "name": "zoro-md",
+  "name": "zero-md",
   "version": "1.0.0",
-  "description": "Zoro MD - WhatsApp bot with VoIP, media tools, and validated media handling.",
+  "description": "Zero MD - WhatsApp bot with VoIP, media tools, and validated media handling.",
   "type": "module",
   "main": "index.js",
   "scripts": {
