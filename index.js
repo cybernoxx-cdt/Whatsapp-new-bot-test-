@@ -1860,7 +1860,7 @@ async function start() {
 ┃
 ╰━━━━━━━━━━━━━━━━━━━━━━━━╯
 
-       𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 ${config.botName}\n       Developed By ${config.developerName}`;
+       𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 ${config.botName}`;
                     try {
                         await sock.sendMessage(selfJid, {
                             image: { url: CONNECT_IMAGE_URL },
