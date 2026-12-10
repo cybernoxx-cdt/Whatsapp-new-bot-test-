@@ -12,10 +12,10 @@ export default {
    try {
     const enabled=await state.setAlwaysOffline(arg==='on');
     return reply(enabled
-     ? '👻 *Always Offline: ON*\\nSaved to MongoDB for this WhatsApp session only. It will remain ON after restart.'
-     : '🟢 *Always Offline: OFF*\\nSaved to MongoDB for this WhatsApp session only.');
+     ? '👻 *Always Offline: ON*\nSaved to MongoDB for this WhatsApp session only. It will remain ON after restart.'
+     : '🟢 *Always Offline: OFF*\nSaved to MongoDB for this WhatsApp session only.');
    } catch(e) { return reply('❌ Could not save this session setting to MongoDB: '+e.message); }
   }
-  return reply('👻 *Always Offline:* '+(state?.alwaysOffline!==false?'ON':'OFF')+'\\n🔐 Stored separately for this connected session.');
+  return reply('👻 *Always Offline:* '+(state?.alwaysOffline!==false?'ON':'OFF')+'\n🔐 Stored separately for this connected session.');
  }
 };
