@@ -1,57 +1,15 @@
 import { sendMenuMedia } from '../lib/menu-media.js';
 
-// Zero MD command menu grouped by plugin category.
+const LABELS = { ai:'🤖 AI & Chat', download:'🎬 Movies & Downloads', movies:'🎬 Movies', tools:'🛠️ Tools', media:'🎧 Media & Audio', sticker:'🎨 Stickers', games:'🎮 Games', fun:'🎭 Fun', group:'👥 Group Management', owner:'👑 Owner Controls', search:'🔎 Search', utility:'🧰 Utilities', main:'⚙️ Main', general:'📌 General' };
 export default {
-    name: 'menu',
-    aliases: ['help', 'commands'],
-    desc: 'Show all commands',
-    ownerOnly: false,
-
-    async run({ config, prefix, state, sock, jid, m }) {
-        const plugins = (state.plugins || [])
-            .filter(plugin => !plugin.hidden && plugin.name !== 'menu' && plugin.name !== 'cinesubz2');
-        const groups = new Map();
-        for (const plugin of plugins) {
-            const category = String(plugin.category || 'general').toLowerCase();
-            if (!groups.has(category)) groups.set(category, []);
-            groups.get(category).push(plugin.name);
-        }
-        const categoryLabels = {
-            menu: '🧩 Interactive & Menu',
-            download: '📥 Download',
-            tools: '🛠️ Tools',
-            fun: '🎭 Fun',
-            group: '👥 Group',
-            owner: '👑 Owner',
-            general: '🔌 General'
-        };
-        const commands = [...groups.entries()]
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(([category, names]) => {
-                const heading = categoryLabels[category] || ('🔹 ' + category.toUpperCase());
-                return '*' + heading + '*\n' + names.sort((a, b) => a.localeCompare(b))
-                    .map(name => '▫️ `' + prefix + name + '`').join('\n');
-            }).join('\n\n');
-
-        const caption = [
-            '👋 Hey ' + (m?.pushName || m?.verifiedBizName || 'there') + '!',
-            '✨ *' + config.botName + ' Command Menu*',
-            '',
-            '*📞 Auto call*',
-            '▫️ `' + prefix + 'call on` — enable auto call',
-            '▫️ `' + prefix + 'call off` — disable auto call',
-            '▫️ `' + prefix + 'call` — check status',
-            '▫️ `' + prefix + 'call-menu` — call menu',
-            '',
-            '*🎬 CineSubz*',
-            '▫️ `' + prefix + 'cz` — CineSubz (Classic)',
-            '▫️ `' + prefix + 'cz2` — CineSubz 2 (New API)',
-            '',
-            commands,
-            '',
-            '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
-        ].join('\n');
-
-        await sendMenuMedia(sock, jid, m, caption);
-    },
+  name:'menu', aliases:['help','commands'], desc:'Show categorized Zero MD command menu', category:'menu', ownerOnly:false,
+  async run({config,prefix,state,sock,jid,m}) {
+    const plugins=state.plugins||[]; const groups=new Map();
+    for(const p of plugins){ if(!p?.name||p.hidden||['menu','allcmds'].includes(p.name)) continue; const cat=String(p.category||'general').toLowerCase(); if(!groups.has(cat)) groups.set(cat,[]); groups.get(cat).push(p); }
+    const body=[...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([cat,list])=>'*'+(LABELS[cat]||cat.toUpperCase())+'*\n'+list.sort((a,b)=>a.name.localeCompare(b.name)).map(p=>'▫️ *'+prefix+p.name+'* — '+(p.desc||'No description')).join('\n')).join('\n\n');
+    const caller=m?.pushName||m?.verifiedBizName||'there';
+    const caption=['👋 Hey '+caller+'!','✨ *'+config.botName+' — Command Center*','', '*📞 CALL CONTROL*','▫️ `'+prefix+'call on` — Enable auto call','▫️ `'+prefix+'call off` — Disable auto call','▫️ `'+prefix+'call` — Check call status','',body,'','📚 Tap *All Commands* below for the complete list.','Or type `'+prefix+'allcmds`.','', '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'].join('\n');
+    await sendMenuMedia(sock,jid,m,caption,{gif:false});
+    await sock.sendMessage(jid,{text:'📚 *Zero MD — Full Command List*',footer:'Browse every command',buttons:[{buttonId:prefix+'allcmds',buttonText:{displayText:'📚 All Commands'},type:1}]},{quoted:m}).catch(()=>sock.sendMessage(jid,{text:'📚 Type `'+prefix+'allcmds` for every command.'},{quoted:m}));
+  }
 };
