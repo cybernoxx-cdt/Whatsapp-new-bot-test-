@@ -1,7 +1,7 @@
 export default {
  name:'allcmds', aliases:['allcommands','cmdlist'], desc:'Show complete command list', category:'menu', hidden:true, ownerOnly:false,
  async run({state,prefix,reply,config}) {
-  const plugins=(state.plugins||[]).filter(p=>p?.name&&!p.hidden&&!['menu','allcmds'].includes(p.name)); const groups=new Map();
+  const plugins=(state.plugins||[]).filter(p=>p?.name&&!p.hidden&&!['menu','allcmds','xnxx'].includes(p.name)); const groups=new Map();
   for(const p of plugins){const cat=String(p.category||'general').toLowerCase();if(!groups.has(cat))groups.set(cat,[]);groups.get(cat).push(p);}
   const labels={ai:'🤖 AI & Chat',download:'🎬 Movies & Downloads',movies:'🎬 Movies',tools:'🛠️ Tools',media:'🎧 Media & Audio',sticker:'🎨 Stickers',games:'🎮 Games',fun:'🎭 Fun',group:'👥 Group Management',owner:'👑 Owner Controls',search:'🔎 Search',utility:'🧰 Utilities',main:'⚙️ Main',general:'📌 General'};
   const sections=[...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([cat,list])=>'*'+(labels[cat]||cat.toUpperCase())+'*\n'+list.sort((a,b)=>a.name.localeCompare(b.name)).map(p=>'▫️ *'+prefix+p.name+'* — '+(p.desc||'No description')).join('\n'));
