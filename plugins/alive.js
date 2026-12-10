@@ -44,7 +44,7 @@ export default {
             `Use *${prefix}menu* to explore commands.`,
             '',
             config.texts.footer,
-        ].join('\\n');
+        ].join('\n');
 
         const nativeFlow = [
             ...(number ? [{ text: '📋 Copy Owner Number', copy: `+${number}` }] : []),
@@ -62,8 +62,7 @@ export default {
         }
 
         const card = {
-            ...(image ? { image } : {}),
-            caption,
+            ...(image ? { image, caption } : { text: caption }),
             footer: `Developed By ${config.developerName || 'Shavendra Dampriya'}`,
             nativeFlow,
         };
