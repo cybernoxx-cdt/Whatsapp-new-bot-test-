@@ -56,6 +56,8 @@ function makeMenuSvg(lines, width, height, topHeight) {
       y+=22;
       nodes.push('<text x="54" y="'+y+'" font-family="Arial,sans-serif" font-size="31" font-weight="700" fill="#ffffff">'+xml(item.text)+'</text>');
       y+=48;
+    } else if (item.type==='blank') {
+      y+=18;
     } else {
       for(const part of wrap(item.text,54)) {
         nodes.push('<text x="62" y="'+y+'" font-family="Arial,sans-serif" font-size="25" fill="#f3f7f5">'+xml(part)+'</text>');
@@ -79,7 +81,6 @@ export default {
       {type:'heading',text:'✨ '+config.botName+' — Command Center'},
       {type:'blank'}
     ];
-    const call=[...groups.entries()].find(([k])=>k==='call');
     lines.push({type:'heading',text:LABELS.call});
     lines.push({type:'text',text:'▫️ `'+prefix+'call on` — Enable auto call'});
     lines.push({type:'text',text:'▫️ `'+prefix+'call off` — Disable auto call'});
