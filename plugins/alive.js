@@ -75,7 +75,7 @@ export default {
         const number = String(config.number || '').replace(/[^0-9]/g, '');
         const waLink = config.ownerUrl || (number ? `https://wa.me/${number}` : '');
         const caption = [
-            `╭━━━〔 ▰▱ 🟢 ${config.botName} ▰▱ 〕━━━╮`,
+            `╭━━━〔 ▰▱ ${config.botName} ▰▱ 〕━━━╮`,
             '',
             '       ✨ *SYSTEM STATUS: ONLINE*',
             '',
