@@ -87,7 +87,7 @@ function buildAllCommands(plugins, prefix, botName) {
     lines.push('');
   }
   lines.push('╰━━〔 ' + clean(botName || 'Zero MD') + ' 〕━━╯');
-  return lines.join('\\n');
+  return lines.join('\n');
 }
 
 function buildSubmenu(key, groups, prefix, botName) {
