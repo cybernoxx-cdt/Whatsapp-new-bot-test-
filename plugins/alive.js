@@ -1,4 +1,4 @@
-// .alive — premium Zoro MD status card with native actions and audio.
+// .alive — premium Zero MD status card with native actions and audio.
 import { formatUptime } from './_utils.js';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
@@ -55,7 +55,7 @@ async function downloadAsset(url, maxBytes) {
     const response = await fetch(url, {
         redirect: 'follow',
         signal: AbortSignal.timeout(15000),
-        headers: { 'user-agent': 'Zoro-MD/1.0' },
+        headers: { 'user-agent': 'Zero-MD/1.0' },
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const declaredLength = Number(response.headers.get('content-length') || 0);
