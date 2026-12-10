@@ -4,9 +4,10 @@
 // ============================================================
 
 export default {
-    botName: '𝗚𝖮𝖣 𝗩𝖮𝖨𝖯 𝗠𝖣',
+    botName: '▱ ▰ 𝗭𝗈𝗋𝗈 𝗠𝖣 ▰ ▱',
     version: '1.0.1',
-    ownerName: 'Savendra',
+    ownerName: 'Shavendra Dampriya',
+    developerName: 'Shavendra Dampriya',
     ownerUrl: '',
     repoUrl: 'https://github.com/cybernoxx-cdt/Whatsapp-new-bot-test-',
     connectMode: 'pairing',
@@ -59,7 +60,7 @@ export default {
     texts: {
         fail: '⚠️ Call media playback failed. Media URL එක සහ FFmpeg/ffprobe logs පරීක්ෂා කරන්න.',
         ownerOnly: '🔒 Owner only.',
-        footer: '> ✦ 𝗚𝖮𝖣 𝗩𝖮𝖨𝖯 𝗠𝖣',
+        footer: '> ✦ ▱ ▰ 𝗭𝗈𝗋𝗈 𝗠𝖣 ▰ ▱\n> Developed By Shavendra Dampriya',
     },
 
     voip: {
