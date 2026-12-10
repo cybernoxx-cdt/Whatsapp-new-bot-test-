@@ -39,7 +39,6 @@ export default {
             `├ ⏱️ Uptime     : *${formatUptime(process.uptime())}*`,
             `├ 🧩 Version    : *${config.version}*`,
             `├ 👑 Owner      : *${config.ownerName}*`,
-            `└ 🛠️ Developer  : *${config.developerName || 'Shavendra Dampriya'}*`,
             '',
             `Use *${prefix}menu* to explore commands.`,
             '',
@@ -51,7 +50,6 @@ export default {
             ...(waLink ? [{ text: '💬 Open WhatsApp', url: waLink }] : []),
             { text: '🏓 Ping Test', id: `${prefix}ping` },
             { text: '📜 Command Menu', id: `${prefix}menu` },
-            ...(config.repoUrl ? [{ text: '🌐 GitHub', url: config.repoUrl }] : []),
         ];
 
         let image;
@@ -63,7 +61,6 @@ export default {
 
         const card = {
             ...(image ? { image, caption } : { text: caption }),
-            footer: `Developed By ${config.developerName || 'Shavendra Dampriya'}`,
             nativeFlow,
         };
         try {
@@ -72,7 +69,6 @@ export default {
             console.warn('[ALIVE CARD] Interactive card failed; sending text fallback:', error?.message || error);
             await sock.sendMessage(jid, {
                 text: caption,
-                footer: `Developed By ${config.developerName || 'Shavendra Dampriya'}`,
                 nativeFlow,
             }, { quoted: m });
         }
