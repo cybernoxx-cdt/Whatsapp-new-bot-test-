@@ -1905,6 +1905,10 @@ async function start() {
             pairRequested = false;
             pairAttempts = 0;
             console.log(`${SESSION_LABEL} ✅ Connected: ${sock.user?.id || 'WhatsApp account'}`);
+            const accountFingerprint = crypto.createHash('sha256')
+                .update(String(sock.user?.id || sock.user?.jid || 'unknown-account').split(':')[0])
+                .digest('hex').slice(0, 16);
+            console.log(`${SESSION_LABEL} BOT_ACCOUNT_FINGERPRINT=${accountFingerprint}`);
             console.log('BOT_STATE=whatsapp_connected');
             if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
             await sock.sendPresenceUpdate('unavailable').catch(() => {});
