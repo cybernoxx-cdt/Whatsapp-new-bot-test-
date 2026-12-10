@@ -439,6 +439,8 @@ const Setting = mongoose.models.Setting || mongoose.model('Setting', new mongoos
 const SETTINGS_FILE = './data/settings.json';
 const dbOn = () => mongoose.connection.readyState === 1;
 let CALL_ON = config.autoCallDefault;
+let ALWAYS_OFFLINE = true;
+const ALWAYS_OFFLINE_KEY = `alwaysOffline:${SESSION_KEY}`;
 let BOT_MODE = 'self';
 let ACTIVE_SOCKET = null;
 let connectNoticeSent = false;
@@ -452,6 +454,9 @@ async function loadSettings() {
         if (dbOn()) {
             const st = await Setting.findOne({ key: 'autoCall' });
             if (st) CALL_ON = !!st.value;
+            const offlineSetting = await Setting.findOne({ key: ALWAYS_OFFLINE_KEY });
+            ALWAYS_OFFLINE = typeof offlineSetting?.value === 'boolean' ? offlineSetting.value : true;
+            if (!offlineSetting) await Setting.findOneAndUpdate({ key: ALWAYS_OFFLINE_KEY }, { value: true }, { upsert: true });
             const mode = await Setting.findOne({ key: 'botMode' });
             if (['self', 'inbox', 'group', 'both'].includes(mode?.value)) BOT_MODE = mode.value;
             const connectImage = await Setting.findOne({ key: 'connectImageUrl' });
@@ -470,6 +475,24 @@ async function loadSettings() {
     }
     await saveImageSettings();
     console.log('📞 Auto call:', CALL_ON ? 'ON' : 'OFF');
+}
+
+async function setAlwaysOffline(v) {
+    ALWAYS_OFFLINE = !!v;
+    if (dbOn()) {
+        await Setting.findOneAndUpdate({ key: ALWAYS_OFFLINE_KEY }, { value: ALWAYS_OFFLINE }, { upsert: true });
+    } else {
+        console.log(`${SESSION_LABEL} ⚠️ Always Offline is active but cannot be persisted without MongoDB.`);
+    }
+    if (ACTIVE_SOCKET) {
+        if (ALWAYS_OFFLINE) {
+            if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
+            await ACTIVE_SOCKET.sendPresenceUpdate('unavailable').catch(() => {});
+        } else {
+            await ACTIVE_SOCKET.sendPresenceUpdate('available').catch(() => {});
+        }
+    }
+    return ALWAYS_OFFLINE;
 }
 
 async function setCallOn(v) {
@@ -947,6 +970,12 @@ let manualDialing = 0;          // .vcall / .acall වලින් යවන cal
 let dialStartQueue = Promise.resolve(); // serialize call-slot checks so parallel targets cannot race
 let presencePulseTimer = null;
 function pulseOnlinePresence(sock) {
+    // Always Offline is persisted per SESSION_KEY and suppresses all online pulses.
+    if (ALWAYS_OFFLINE) {
+        if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
+        void sock.sendPresenceUpdate('unavailable').catch(() => {});
+        return;
+    }
     // Show online only briefly after this bot receives a message; otherwise appear unavailable.
     if (presencePulseTimer) clearTimeout(presencePulseTimer);
     void sock.sendPresenceUpdate('available').catch(() => {});
@@ -1619,9 +1648,10 @@ async function executeCommand(sock, m) {
         const ctx = {
             sock, m, jid, config, prefix, isOwner, getCachedMessage, getCachedStatus,
             args: rawArgs,
+            command: name,
             text: rawArgs.join(' '),
             reply,
-            state: { callOn: CALL_ON, pluginCount: PLUGIN_LIST.length, plugins: PLUGIN_LIST, dbConnected: dbOn(), menuImageUrl: MENU_IMAGE_URL, connectImageUrl: CONNECT_IMAGE_URL },
+            state: { callOn: CALL_ON, alwaysOffline: ALWAYS_OFFLINE, setAlwaysOffline, pluginCount: PLUGIN_LIST.length, plugins: PLUGIN_LIST, dbConnected: dbOn(), menuImageUrl: MENU_IMAGE_URL, connectImageUrl: CONNECT_IMAGE_URL },
         };
         try {
             await plugin.run(ctx);
