@@ -169,7 +169,11 @@ function launch(session) {
         lastHeartbeat.delete(session.index);
         status.set(session.index, 'stopped');
         if (shuttingDown) return;
-        if (authBlocked) {
+        // Exit code 78 is emitted directly by index.js for terminal WhatsApp
+        // authentication failures. This is more reliable than parsing child logs,
+        // which can be split across stdout chunks or lost during process shutdown.
+        if (authBlocked || code === 78) {
+            if (!authReason) authReason = 'WhatsApp rejected/revoked this linked session (terminal authentication failure)';
             status.set(session.index, 'logged_out');
             terminalReason.set(session.index, authReason);
             logSession(session.index, '⛔ Restart disabled: ' + authReason + '. Stop any other runner using this WhatsApp account, then manually restart this workflow. Do not relink unless WhatsApp explicitly shows the device was logged out.');
