@@ -7,7 +7,7 @@ const LABELS = {
   owner:'👑 Owner Controls', search:'🔎 Search', utility:'🧰 Utilities',
   main:'⚙️ Main', general:'📌 General'
 };
-const commandLine = (p,prefix) => '▫️ `'+prefix+p.name+'` — '+(p.desc||'No description');
+const commandLine = (p,prefix) => '▫️ `'+prefix+p.name+'`'+((p.aliases||[]).length?'  ('+p.aliases.map(a=>'`'+prefix+a+'`').join(', ')+')':'')+' — '+(p.desc||'No description');
 export default {
   name:'menu', aliases:['help','commands'], desc:'Show categorized Zero MD command menu', category:'menu', ownerOnly:false,
   async run({config,prefix,state,sock,jid,m}) {
