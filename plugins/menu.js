@@ -48,6 +48,7 @@ export default {
             '',
             commands,
             '',
+            '> ▱ ▰ 𝗭𝗈𝗋𝗈 𝗠𝖣 ▰ ▱',
         ].join('\n');
 
         await sendMenuMedia(sock, jid, m, caption);
