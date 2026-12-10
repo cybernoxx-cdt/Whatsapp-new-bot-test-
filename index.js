@@ -2003,16 +2003,16 @@ async function start() {
                 // same WhatsApp account. Do not destroy MongoDB/local auth data:
                 // preserve it for diagnosis and require an explicit fresh link
                 // only after the account/session conflict has been resolved.
-                console.log(`${SESSION_LABEL} ⛔ AUTH_CONFLICT: WhatsApp rejected this socket with a stream conflict (401). Session credentials were preserved; check for another runner/device using this same account before relinking.`);
-                process.exit(1);
+                console.log(`${SESSION_LABEL} ⛔ AUTH_CONFLICT: WhatsApp rejected this socket with a stream conflict (401). Session credentials were preserved; stop every other runner using this account, then relink this device if WhatsApp shows it as logged out.`);
+                process.exit(78);
             }
             if (code === DisconnectReason.loggedOut) {
-                console.log(`${SESSION_LABEL} ❌ WhatsApp revoked this linked session (401). Credentials are preserved; automatic relinking is intentionally disabled. A server-side logout cannot be overridden by bot code.`);
-                process.exit(1);
+                console.log(`${SESSION_LABEL} ❌ WhatsApp revoked this linked session (401). Credentials are preserved; automatic reconnect is disabled. Stop duplicate runners and pair a fresh linked-device session before restarting.`);
+                process.exit(78);
             }
             if (code === DisconnectReason.connectionReplaced) {
-                console.log(`${SESSION_LABEL} ⛔ WhatsApp reports this session is active elsewhere (440 connectionReplaced). Credentials are preserved and reconnect is stopped to avoid a reconnect conflict loop. Stop the other runner/device first.`);
-                process.exit(1);
+                console.log(`${SESSION_LABEL} ⛔ WhatsApp reports this session is active elsewhere (440 connectionReplaced). Credentials are preserved; stop the other runner/device before restarting.`);
+                process.exit(78);
             }
             // pair කරන්න කලින් code එක expire වුණොත් අලුත් එකක් (උපරිම ${MAX_PAIR_CODES} වතාවක්)
             if (!sock.authState.creds.registered) {
