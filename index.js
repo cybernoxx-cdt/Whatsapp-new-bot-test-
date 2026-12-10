@@ -205,7 +205,7 @@ const lastReactionStickerByChat = new Map();
 
 function getReactionGroup(commandName = '') {
     const command = String(commandName || '').toLowerCase();
-    if (/(search|find|movie|cinesubz|modapk|modgame|oldgame|pinterest|download|yt|apk|game)/.test(command)) return 'search';
+    if (/(search|find|movie|cinesubz|modapk|pinterest|download|yt|apk)/.test(command)) return 'search';
     if (/(call|voip|dial|phone|vcall|acall)/.test(command)) return 'call';
     if (/(love|heart|kiss|couple)/.test(command)) return 'love';
     if (/(laugh|fun|joke|meme)/.test(command)) return 'laugh';
@@ -1603,7 +1603,7 @@ async function executeCommand(sock, m) {
     // dropped here, so the selection session could never complete.
     if (trimmed && !trimmed.toLowerCase().startsWith(prefix)) {
         // Route plain-text selections to every plugin that owns an active
-        // conversation (CineSubz, Mod APK, Mod Games, Old PC Games, etc.).
+        // conversation (CineSubz and other active catalog plugins).
         const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: m });
         for (const activePlugin of REPLY_PLUGIN_LIST) {
             try {
