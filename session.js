@@ -118,12 +118,18 @@ async function fromMega(link) {
 
 // දෙන ලද session string එකෙන් JSON object එකක් හදාගන්නවා
 async function resolve(raw) {
-    const s = stripPrefix(raw);
+    let s = stripPrefix(raw);
+
+    // Backward compatibility with SHAVIYA-XMD legacy session aliases:
+    // "shavi&FILE_ID#FILE_KEY" and "ranu&FILE_ID#FILE_KEY".
+    // These are MEGA file references, not Base64 creds.
+    const legacyMega = s.match(/^(?:shavi|ranu)&(.+)$/i);
+    if (legacyMega) s = legacyMega[1].trim();
 
     let obj = tryJson(s) || tryBase64Json(s);
     if (obj) return obj;
 
-    if (/mega\.nz|^[A-Za-z0-9_-]{8}#[A-Za-z0-9_-]{20,}$/.test(s)) {
+    if (/mega\\.nz|^[A-Za-z0-9_-]{8}#[A-Za-z0-9_-]{20,}$/.test(s)) {
         const text = await fromMega(s);
         obj = tryJson(text) || tryBase64Json(text.trim());
         if (obj) return obj;
@@ -131,8 +137,7 @@ async function resolve(raw) {
     }
 
     throw new Error(
-        'Session ID එක හඳුනාගන්න බෑ. Base64 / creds.json content / MEGA link එකක් දාන්න. ' +
-        'කෙටි id (xxxx=abc123) support නෑ.'
+        'Session ID එක හඳුනාගන්න බෑ. Base64 / creds.json content / MEGA link / shavi& or ranu& legacy format එකක් දාන්න.'
     );
 }
 
