@@ -1,7 +1,7 @@
 export default {
  name:'alwaysoffline',
  aliases:['aoffline','offlinemode'],
- desc:'Set always-offline presence, stored separately for each MongoDB session',
+ desc:'Always offline: hide online, show last seen',
  category:'owner',
  ownerOnly:true,
  async run({sock,text,reply,state}) {
@@ -12,9 +12,9 @@ export default {
    try {
     const enabled=await state.setAlwaysOffline(arg==='on');
     return reply(enabled
-     ? '👻 *Always Offline: ON*\nSaved to MongoDB for this WhatsApp session only. It will remain ON after restart.'
-     : '🟢 *Always Offline: OFF*\nSaved to MongoDB for this WhatsApp session only.');
-   } catch(e) { return reply('❌ Could not save this session setting to MongoDB: '+e.message); }
+     ? '👻 *Always Offline: ON*\nOnline penanne na, last seen eka penawa. Restart kalath ON eke thiyenawa.'
+     : '🟢 *Always Offline: OFF*\nDan online penawa.');
+   } catch(e) { return reply('❌ Could not save setting: '+e.message); }
   }
   return reply('👻 *Always Offline:* '+(state?.alwaysOffline!==false?'ON':'OFF')+'\n🔐 Stored separately for this connected session.');
  }

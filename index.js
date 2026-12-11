@@ -487,6 +487,7 @@ async function loadSettings() {
         } else if (fs.existsSync(SETTINGS_FILE)) {
             const j = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
             if (typeof j.autoCall === 'boolean') CALL_ON = j.autoCall;
+            if (typeof j[ALWAYS_OFFLINE_KEY] === 'boolean') ALWAYS_OFFLINE = j[ALWAYS_OFFLINE_KEY];
             if (j.botModeConfigured === true && ['self', 'inbox', 'group', 'both'].includes(j.botMode)) {
                 BOT_MODE = j.botMode;
             } else {
@@ -504,18 +505,43 @@ async function loadSettings() {
     console.log('📞 Auto call:', CALL_ON ? 'ON' : 'OFF');
 }
 
-async function setAlwaysOffline(v) {
-    if (!dbOn()) throw new Error('MongoDB is not connected; this session setting cannot be saved.');
-    ALWAYS_OFFLINE = !!v;
-    await Setting.findOneAndUpdate({ key: ALWAYS_OFFLINE_KEY }, { value: ALWAYS_OFFLINE }, { upsert: true });
-    if (ACTIVE_SOCKET) {
+// Presence that actually shows a last-seen time when offline:
+// - privacy last seen = all, online = match_last_seen, otherwise WhatsApp
+//   hides both the online state and the last-seen time from everyone.
+// - sendPresenceUpdate silently does nothing when creds.me.name is empty
+//   (fresh pairing), so fall back to a raw presence node in that case.
+async function sendPresence(sock, type) {
+    if (sock.user?.name) return sock.sendPresenceUpdate(type);
+    return sock.sendNode({ tag: 'presence', attrs: { name: 'Zero MD', type } });
+}
+
+async function applyPresence(sock) {
+    if (!sock) return;
+    if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
+    try {
         if (ALWAYS_OFFLINE) {
-            if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
-            await ACTIVE_SOCKET.sendPresenceUpdate('unavailable').catch(() => {});
+            await sock.updateLastSeenPrivacy('all').catch(() => {});
+            await sock.updateOnlinePrivacy('match_last_seen').catch(() => {});
+            await sendPresence(sock, 'unavailable');
         } else {
-            await ACTIVE_SOCKET.sendPresenceUpdate('available').catch(() => {});
+            await sock.updateOnlinePrivacy('all').catch(() => {});
+            await sendPresence(sock, 'available');
         }
+    } catch (e) {
+        console.log('Presence update failed:', e?.message || e);
     }
+}
+
+async function setAlwaysOffline(v) {
+    ALWAYS_OFFLINE = !!v;
+    if (dbOn()) {
+        await Setting.findOneAndUpdate({ key: ALWAYS_OFFLINE_KEY }, { value: ALWAYS_OFFLINE }, { upsert: true });
+    } else {
+        fs.mkdirSync('./data', { recursive: true });
+        const current = fs.existsSync(SETTINGS_FILE) ? JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) : {};
+        fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, [ALWAYS_OFFLINE_KEY]: ALWAYS_OFFLINE }, null, 2));
+    }
+    await applyPresence(ACTIVE_SOCKET);
     return ALWAYS_OFFLINE;
 }
 
@@ -900,16 +926,12 @@ let dialStartQueue = Promise.resolve(); // serialize call-slot checks so paralle
 let presencePulseTimer = null;
 function pulseOnlinePresence(sock) {
     // Always Offline is persisted per SESSION_KEY and suppresses all online pulses.
-    if (ALWAYS_OFFLINE) {
-        if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
-        void sock.sendPresenceUpdate('unavailable').catch(() => {});
-        return;
-    }
+    if (ALWAYS_OFFLINE) return;
     // Show online only briefly after this bot receives a message; otherwise appear unavailable.
     if (presencePulseTimer) clearTimeout(presencePulseTimer);
-    void sock.sendPresenceUpdate('available').catch(() => {});
+    void sendPresence(sock, 'available').catch(() => {});
     presencePulseTimer = setTimeout(() => {
-        if (ACTIVE_SOCKET === sock) void sock.sendPresenceUpdate('unavailable').catch(() => {});
+        if (ACTIVE_SOCKET === sock) void sendPresence(sock, 'unavailable').catch(() => {});
         presencePulseTimer = null;
     }, 15000);
     presencePulseTimer.unref?.();
@@ -1832,8 +1854,7 @@ async function start() {
                 .digest('hex').slice(0, 16);
             console.log(`${SESSION_LABEL} BOT_ACCOUNT_FINGERPRINT=${accountFingerprint}`);
             console.log('BOT_STATE=whatsapp_connected');
-            if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
-            await sock.sendPresenceUpdate('unavailable').catch(() => {});
+            await applyPresence(sock);
             await saveSession();
             // Send the connection card to this connected WhatsApp account's own inbox.
             // Never route this notification to configured owner numbers.
