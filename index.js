@@ -1497,6 +1497,9 @@ async function executeCommand(sock, m) {
     // mode/owner gate (C3): in self mode a non-owner's plain "2" reply was
     // dropped here, so the selection session could never complete.
     if (trimmed && !trimmed.toLowerCase().startsWith(prefix)) {
+        // Self mode: non-owners get no response at all, not even through
+        // plain-text selection replies.
+        if (!isOwner && BOT_MODE === 'self') return;
         // Route plain-text selections to every plugin that owns an active
         // conversation (CineSubz and other active catalog plugins).
         const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: m });
@@ -1535,6 +1538,9 @@ async function executeCommand(sock, m) {
     if (!isOwner && plugin?.silent) return;
     if (!isOwner && (!inAllowedChat || BOT_MODE === 'self')) {
         console.log(`${SESSION_LABEL} 🔒 Command blocked (mode=${BOT_MODE}, owner=false, group=${isGroupChat})`);
+        // Self mode is fully silent for non-owners: only the bot number and
+        // owner number can use commands, everyone else gets no reply at all.
+        if (BOT_MODE === 'self') return;
         await sock.sendMessage(jid, {
             text: `🔒 Owner-only mode is enabled (current mode: ${BOT_MODE}).\\nThis command was not run because this sender is not recognized as an owner.`
         }, { quoted: m }).catch(() => {});
