@@ -101,8 +101,7 @@ async function prompt(c, text) {
 
 async function promptWithButtons(c, text, labels = [], cards = [], options = {}) {
   const before = getSession(c), flowId = before?.flowId;
-  // Match CineSubz 2: numbered "Select" rows with the movie title/year
-  // in the description, all inside the same image + caption + native-list message.
+  // Build the native selector independently from poster delivery.
   const sections = Array.isArray(options.sections) ? options.sections.map(section => ({
     title: clean(section.title, 40),
     rows: (section.rows || []).slice(0, 10).map((row, index) => ({
@@ -111,39 +110,59 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
       description: clean([row.title, row.description].filter(Boolean).join(' • '), 72)
     }))
   })).filter(section => section.rows.length) : [];
-  const rows = labels.slice(0, 10).map((label, i) => { const value = String(label).replace(/^\d+\.\s*/, ''), parts = value.split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(`${i + 1}. ${parts[0]}`, 24), description: clean(parts.slice(1).join(' — ') || value, 72) }; });
+  const rows = labels.slice(0, 10).map((label, i) => {
+    const value = String(label).replace(/^\d+\.\s*/, ''), parts = value.split(' — ');
+    return { id: `cz:${flowId}:${i + 1}`, title: clean(`${i + 1}. ${parts[0]}`, 24), description: clean(parts.slice(1).join(' — ') || value, 72) };
+  });
   const nativeFlow = sections.length ? [{ text: options.buttonText || 'Select Title', sections }] : rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
-  const payload = { ...(options.image ? { image: { url: options.image }, caption: text } : { text }), footer: '✦ GOD VOIP MD', ...(nativeFlow.length ? { nativeFlow } : {}), ...(cards.length ? { cards: cards.slice(0, 10) } : {}) };
-  let sent;
-  // Same delivery shape as .cz2: poster, caption and native list in ONE message.
-  try {
-    sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
-  } catch (error) {
-    // An unavailable poster URL must not remove the native WhatsApp menu.
-    // Retry as text + nativeFlow before falling back to numbered text.
-    console.warn('[CINESUBZ MENU] Image/interactive send failed; retrying native menu without poster:', clean(error.message, 120));
-    if (nativeFlow.length) {
-      try {
-        sent = await c.sock.sendMessage(c.jid, {
-          text,
-          footer: '✦ GOD VOIP MD',
-          nativeFlow,
-          ...(cards.length ? { cards: cards.slice(0, 10) } : {})
-        }, { quoted: c.m });
-      } catch (nativeError) {
-        console.warn('[CINESUBZ MENU] Native text menu failed; using numbered fallback:', clean(nativeError.message, 120));
-      }
-    }
-    if (!sent) {
-      const optionRows = sections.length ? sections.flatMap(section => section.rows) : rows;
-      const optionsText = optionRows.map(row =>
-        row.title + (row.description ? ' — ' + row.description : '')
-      );
-      sent = await c.sock.sendMessage(c.jid, {
-        text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\n'),
-        footer: '✦ GOD VOIP MD'
+
+  // Send the search artwork separately so a poster-host failure cannot remove
+  // the native selector. The poster is downloaded to a Buffer before sending.
+  if (options.image) {
+    try {
+      const imageUrl = new URL(options.image);
+      if (imageUrl.protocol !== 'https:') throw new Error('Poster URL must use HTTPS');
+      const response = await fetch(imageUrl, {
+        headers: { Accept: 'image/*', 'User-Agent': 'Mozilla/5.0 (compatible; CineSubzBot/1.0)' },
+        signal: AbortSignal.timeout(12000)
+      });
+      if (!response.ok) throw new Error('Poster HTTP ' + response.status);
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.toLowerCase().startsWith('image/')) throw new Error('Poster response was not an image');
+      const image = Buffer.from(await response.arrayBuffer());
+      if (!image.length || image.length > 8 * 1024 * 1024) throw new Error('Poster is empty or exceeds 8 MB');
+      await c.sock.sendMessage(c.jid, {
+        image,
+        mimetype: contentType.split(';')[0] || 'image/jpeg',
+        caption: text
       }, { quoted: c.m });
+    } catch (error) {
+      console.warn('[CINESUBZ POSTER] Poster unavailable; native selector will still be sent:', clean(error.message, 140));
     }
+  }
+
+  let sent;
+  if (nativeFlow.length) {
+    try {
+      sent = await c.sock.sendMessage(c.jid, {
+        text: options.image ? '👇 Select a title from the menu below.' : text,
+        footer: '✦ GOD VOIP MD',
+        nativeFlow,
+        ...(cards.length ? { cards: cards.slice(0, 10) } : {})
+      }, { quoted: c.m });
+    } catch (nativeError) {
+      console.warn('[CINESUBZ MENU] Native selector failed; using numbered fallback:', clean(nativeError.message, 140));
+    }
+  }
+  if (!sent) {
+    const optionRows = sections.length ? sections.flatMap(section => section.rows) : rows;
+    const optionsText = optionRows.map(row =>
+      row.title + (row.description ? ' — ' + row.description : '')
+    );
+    sent = await c.sock.sendMessage(c.jid, {
+      text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\n'),
+      footer: '✦ GOD VOIP MD'
+    }, { quoted: c.m });
   }
   const current = getSession(c);
   if (current && current.flowId === flowId) {
