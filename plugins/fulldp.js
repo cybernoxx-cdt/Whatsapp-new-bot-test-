@@ -32,7 +32,8 @@ export default {
             }
 
             const quoted = m.message?.extendedTextMessage?.contextInfo?.quotedMessage;
-            const imageMessage = quoted?.imageMessage;
+            // Quoted image, or an image sent directly with the command as caption.
+            const imageMessage = quoted?.imageMessage || m.message?.imageMessage;
             if (!imageMessage) {
                 return await sock.sendMessage(jid, {
                     text: '❌ *Reply to an image!*\n\n> Reply to an image with ' + prefix + 'setpp',
@@ -48,8 +49,8 @@ export default {
             if (!buffer.length) throw new Error('The replied image could not be downloaded.');
 
             const meta = await sharp(buffer).metadata();
-            const W = 360;
-            const H = 640;
+            const W = 720;
+            const H = 1280;
 
             // Pick the resized image's dominant/average colour for the canvas.
             const stats = await sharp(buffer).rotate().resize(50, 50, { fit: 'cover' }).stats();
@@ -70,7 +71,10 @@ export default {
                 : String(rawId).replace(/\D/g, '') + '@s.whatsapp.net';
             const sizeKB = (finalBuffer.length / 1024).toFixed(1);
 
-            await sock.updateProfilePicture(botJid, finalBuffer);
+            // Elaina/Baileys generateProfilePicture defaults to 720x720 with
+            // sharp fit:'cover' — that centre-crops the tall canvas back to a
+            // square. Passing the canvas dimensions keeps the full picture.
+            await sock.updateProfilePicture(botJid, finalBuffer, { width: W, height: H });
 
             await sock.sendMessage(jid, {
                 image: finalBuffer,

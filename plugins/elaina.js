@@ -10,7 +10,7 @@ const HELP = (prefix) => [
     `▫️ \`${prefix}channel info <channel-jid>\` — channel metadata`,
     `▫️ \`${prefix}channel follow|unfollow <channel-jid>\` — owner`,
     `▫️ \`${prefix}calllink audio|video\` — create a WhatsApp call link (owner)`,
-    `▫️ \`${prefix}setpp\` — reply to an image to set the bot profile photo (owner)`,
+    `▫️ \`${prefix}fullpp\` — reply to an image to set the full bot profile photo, no crop (owner)`,
     `▫️ \`${prefix}gcall\` — group call in this group with saved .tourl media (owner)`,
     `▫️ \`${prefix}elaina\` — this help`,
 ].join('\n');
@@ -53,7 +53,7 @@ async function downloadImage(node) {
 
 export default {
     name: 'elaina',
-    aliases: ['album', 'channel', 'calllink', 'setpp', 'gcall'],
+    aliases: ['album', 'channel', 'calllink', 'gcall'],
     category: 'tools',
     desc: 'Elaina features: album, channel, call link, profile photo, group call',
     ownerOnly: false,
@@ -116,14 +116,6 @@ export default {
                 return reply(`📞 *${kind.toUpperCase()} CALL LINK*\n${base}${token}`);
             }
 
-            if (action === 'setpp') {
-                if (!isOwner) return reply('🔒 Owner only.');
-                const node = quotedImageNode(m);
-                if (!node) return reply(`🖼️ Reply to an image with \`${prefix}setpp\` to set the bot profile photo.`);
-                const buffer = await downloadImage(node);
-                await sock.updateProfilePicture(sock.user.id, buffer);
-                return reply('✅ Bot profile photo updated.');
-            }
 
             if (action === 'gcall') {
                 if (!isOwner) return reply('🔒 Owner only.');
