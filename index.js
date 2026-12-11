@@ -3,8 +3,7 @@
 //  Pair code (logs) → session MongoDB එකේ save • Auto call + .vcall / .acall (multi-call, auto convert)
 // ============================================================
 
-import * as B from '@dnuzi/baileys';
-import Voip from '@dnuzi/baileys/voip';
+import * as B from '@rexxhayanasi/elaina-baileys';
 import fs from 'fs';
 import crypto from 'crypto';
 import sharp from 'sharp';
@@ -23,6 +22,7 @@ import { getLatestCallMedia } from './media-store.js';
 import { sendMenuMedia } from './lib/menu-media.js';
 import { prepare as prepareConverted, setBinaries, cleanCache } from './media-convert.js';
 import { getReconnectDelay } from './lib/reconnect-policy.js';
+import { createVoipAdapter } from './lib/elaina-voip.js';
 
 // ---- Safe, concise logging: never print Signal ratchet/session objects ----
 const _rawLog = console.log.bind(console);
@@ -120,11 +120,10 @@ const makeWASocket =
 
 const useMultiFileAuthState = pick('useMultiFileAuthState');
 const DisconnectReason = pick('DisconnectReason');
-const fetchLatestBaileysVersion = pick('fetchLatestBaileysVersion');
 const makeCacheableSignalKeyStore = pick('makeCacheableSignalKeyStore');
 
 if (typeof useMultiFileAuthState !== 'function') {
-    console.log('❌ Baileys exports:', Object.keys(B), Object.keys(B.default || {}));
+    console.log('❌ Elaina Baileys exports missing useMultiFileAuthState:', Object.keys(B));
     process.exit(1);
 }
 
@@ -701,7 +700,7 @@ function mediaDurationMs(file) {
 
 // Logs the whole life of a call so we can see exactly where video stops (send these lines when reporting a problem)
 function watchCall(call, label) {
-    for (const ev of ['ringing', 'connected', 'item', 'peer_video', 'downgraded', 'playlist_ended', 'playlist_looped', 'audio_finished']) {
+    for (const ev of ['ringing', 'connected', 'track', 'trackend', 'videotrack', 'videotrackend', 'idle']) {
         call.on(ev, (info) => console.log(`🔎 [${label}] ${ev}`, info !== undefined ? JSON.stringify(info) : ''));
     }
 }
@@ -729,7 +728,7 @@ async function armAutoHangup(call, file, label, startNow = false) {
         clearTimers();
         console.log(`⏹️ ${label}: ${reason} → hangup`);
         try {
-            await call.hangup();
+            await (call.end ? call.end() : call.hangup());
         } catch (error) {
             console.log(`⚠️ ${label}: hangup failed:`, error?.message || error);
         }
@@ -786,120 +785,9 @@ async function armAutoHangup(call, file, label, startNow = false) {
         void startMediaTimer();
     }
 }
-async function playAudioOnCall(voip, callId, url) {
-    const co = voip.coordinator;
-
-    // Decode before accepting the call (answerIncoming prewarms this cache).
-    // If the peer has already ended the call, never touch the released coordinator slot.
-    if (endedCalls.has(callId)) return false;
-    const all = await getPcm(url);
-    if (!all.length || endedCalls.has(callId)) return false;
-
-    const file = fileCache.get(url);
-    const secs = all.length / 16000;
-    let done;
-    const finished = new Promise(r => { done = r; });
-    waiters.set(callId, done);
-
-    try {
-        if (endedCalls.has(callId)) return false;
-        await co.loadAudio(callId, file);
-        console.log('▶️ loadAudio OK, playing ~' + secs.toFixed(0) + 's');
-        await Promise.race([finished, sleep((secs + 3) * 1000)]);
-        console.log('🎵 audio playback finished');
-        return !endedCalls.has(callId);
-    } catch (e) {
-        console.log('loadAudio error:', e.message);
-        // Do not attempt a fallback on a call whose coordinator slot is gone.
-        if (endedCalls.has(callId)) return false;
-    } finally {
-        if (waiters.get(callId) === done) waiters.delete(callId);
-    }
-
-    try {
-        if (endedCalls.has(callId)) return false;
-        await co.setExternalAudioMode?.(callId, true);
-        console.log('externalAudioMode ON');
-    } catch (e) {
-        console.log('setExternalAudioMode error:', e.message);
-        if (endedCalls.has(callId)) return false;
-    }
-
-    const FRAME = 320;
-    let pos = 0, logged = false, failed = false;
-    while (pos < all.length && !endedCalls.has(callId) && !failed) {
-        const frame = all.slice(pos, pos + FRAME);
-        pos += FRAME;
-        try {
-            await co.feedLiveAudio(callId, frame);
-            if (!logged) { logged = true; console.log('✅ first audio frame fed'); }
-        } catch (e) {
-            console.log('feedLiveAudio error:', e.message);
-            failed = true;
-        }
-        await sleep(20);
-    }
-    console.log('🎵 audio feed finished', failed ? '(error)' : '');
-    return logged;
-}
-
-// Convert the video to a small, call-friendly version (480px, baseline H.264, low bitrate)
-async function makeCallVideo(src) {
-    if (src.includes('media-cache')) return src; // already converted by media-convert.js
-    const out = src.replace(/\.[^.]+$/, '') + '_call.mp4';
-    if (fs.existsSync(out) && fs.statSync(out).size > 0) return out;
-    await new Promise((resolve, reject) => {
-        const ff = spawn(FFMPEG, [
-            '-y', '-v', 'error', '-i', src,
-            '-vf', 'scale=480:-2,fps=24',
-            '-c:v', 'libx264', '-profile:v', 'baseline', '-level', '3.0', '-pix_fmt', 'yuv420p',
-            '-b:v', '500k', '-maxrate', '600k', '-bufsize', '1200k', '-g', '48',
-            '-c:a', 'aac', '-b:a', '64k', '-ar', '48000', '-ac', '1',
-            '-movflags', '+faststart', out,
-        ]);
-        ff.stderr.on('data', d => console.log('ffmpeg:', String(d).slice(0, 300)));
-        ff.on('error', reject);
-        ff.on('close', code => code === 0 ? resolve() : reject(new Error('ffmpeg exit ' + code)));
-    });
-    return out;
-}
-
-async function playVideoOnCall(voip, callId, url) {
-    const co = voip.coordinator;
-    const pcm = await getPcm(url);
-    let file = fileCache.get(url);
-    if (!file) return false;
-    try { file = await makeCallVideo(file); console.log('🎬 call video ready:', file); }
-    catch (e) { console.log('video convert error:', e.message); }
-    const secs = pcm.length ? pcm.length / 16000 : 30;
-
-    let done;
-    const finished = new Promise(r => { done = r; });
-    waiters.set(callId, done);
-
-    let ok = false;
-    try {
-        await co.loadVideo(callId, file);
-        console.log('🎥 loadVideo OK');
-        ok = true;
-    } catch (e) {
-        console.log('loadVideo error:', e.message);
-    }
-    if (ok && pcm.length) {
-        try {
-            await co.loadAudio(callId, file);
-            console.log('🔊 loadAudio (video sound) OK');
-        } catch (e) {
-            console.log('loadAudio(video) error:', e.message);
-        }
-    }
-    if (ok) {
-        await Promise.race([finished, sleep((secs + 3) * 1000)]);
-        console.log('🎞️ video finished');
-    }
-    waiters.delete(callId);
-    return ok;
-}
+// Incoming-call playback is handled by the Elaina playlist feeder via
+// lib/elaina-voip.js (playIncoming). The old @dnuzi coordinator PCM/video
+// feeder paths (loadAudio/loadVideo/feedLiveAudio) do not exist in Elaina.
 
 // ================= SESSION =================
 const SESSION_DIR = process.env.SESSION_DIR || (fs.existsSync('./auth_baileys/creds.json') ? './auth_baileys' : './session');
@@ -914,7 +802,11 @@ let CURRENT_SRC = '';
 async function getSavedSession() {
     if (!dbOn()) return null;
     const st = await Session.findOne({ sessionId: SESSION_KEY });
-    return st && st.data?.['creds.json'] ? st : null;
+    // saveSession stores an encryption envelope ({__encrypted|__plaintext}),
+    // not a raw filename map; accept both (legacy raw docs included).
+    const data = st?.data;
+    const usable = data && (data['creds.json'] || data.__encrypted || data.__plaintext);
+    return usable ? st : null;
 }
 
 async function restoreSession(st) {
@@ -1001,8 +893,8 @@ async function wipeSession() {
 const handled = new Set();      // calls already played / playing (prevents duplicates)
 const accepting = new Set();
 const pendingOut = new Map();   // outgoing calls waiting for the other side to answer
-let VOIP = null;                // current Voip instance (set after connect)
-let voipInitPromise = null;     // resolves only after Voip.listen() succeeds
+let VOIP = null;                // current Elaina VoIP adapter (set after connect)
+let voipInitPromise = null;     // resolves only after the Elaina VoIP client connects
 let manualDialing = 0;          // .vcall / .acall වලින් යවන calls auto-handler එකෙන් ignore කරන්න
 let dialStartQueue = Promise.resolve(); // serialize call-slot checks so parallel targets cannot race
 let presencePulseTimer = null;
@@ -1024,11 +916,8 @@ function pulseOnlinePresence(sock) {
 }
 
 function getActiveVoipCalls(voip) {
-    if (!Array.isArray(voip?.calls)) return 0;
-    return voip.calls.filter(call => {
-        const id = call?.callId ?? call?.id;
-        return id && !endedCalls.has(id);
-    }).length;
+    // Elaina keeps exactly one active call per linked device.
+    return typeof voip?.activeCount === 'function' ? voip.activeCount() : 0;
 }
 
 async function waitForVoipSlot(voip, timeoutMs = 120000) {
@@ -1047,83 +936,49 @@ function queueVoipDial(voip, number, file, kind) {
     const task = dialStartQueue.then(async () => {
         await waitForVoipSlot(voip);
         if (VOIP !== voip) throw new Error('VoIP connection changed before dialing.');
-
-        // Use the documented native media overload: MP4 + resolution starts
-        // both the outgoing video and its audio track inside the VoIP engine.
-        // Do not attach a second coordinator video feeder here.
-        if (kind === 'video') {
-            // Use the documented playlist overload for video calls. It forces
-            // the v0.1.6 media-item pipeline (video + embedded audio) and lets
-            // the library end the call when the MP4 item has actually finished.
-            return voip.call(
-                number,
-                [file],
-                config.voip.callResolution || '480p',
-                { loop: false, autoEndCall: true, autoDowngrade: false }
-            );
-        }
-        // Keep the already-working .acall path unchanged.
-        return voip.call(number, file);
+        // Elaina playlist call: audio track (and video track for .vcall)
+        // come from the same converted file; the call ends when the
+        // playlist is empty. See lib/elaina-voip.js buildCallOptions().
+        return voip.call(number, file, kind);
     });
     dialStartQueue = task.then(() => undefined, () => undefined);
     return task;
 }
 
-async function runPlayback(voip, sock, callId, isVideo, replyJid, mediaUrl) {
-    if (handled.has(callId)) return;
-    handled.add(callId);
-    console.log('▶️ Peer answered; starting call media:', callId);
-    try {
-        let played = false;
-        if (isVideo) {
-            played = await playVideoOnCall(voip, callId, mediaUrl).catch(e => {
-                console.log('video play error:', e.message);
-                return false;
-            });
-        }
-        if (isVideo && !played) console.log('⚠️ Video playback failed; refusing silent audio-only downgrade.');
-        if (!isVideo && !played) {
-            played = await playAudioOnCall(voip, callId, mediaUrl).catch(e => {
-                console.log('play error:', e.message);
-                return false;
-            });
-        }
-        if (!played && sock && replyJid) {
-            try { await sock.sendMessage(replyJid, { text: `${texts.fail}\n\n${texts.footer}` }); } catch {}
-        }
-        await sleep(1500);
-        await voip.hangup(callId).catch(() => {});
-    } finally {
-        setTimeout(() => handled.delete(callId), 60000);
-    }
+function markCallEnded(callId, reason = '') {
+    if (!callId) return;
+    console.log('📴 Call ended', callId, '| reason:', reason || '');
+    endedCalls.add(callId);
+    pendingOut.delete(callId);
+    waiters.get(callId)?.();
+    waiters.delete(callId);
+    if (endedCalls.size > 500) endedCalls.delete(endedCalls.values().next().value);
 }
 
-// Answer incoming calls using the documented acceptCall() method and local media.
-async function answerIncoming(voip, sock, callId, isVideo, replyJid) {
+// Answer incoming one-to-one calls and play the configured/.tourl media
+// through Elaina's playlist feeder.
+async function answerIncoming(voip, sock, callInfo) {
+    const callId = callInfo.id;
+    const from = callInfo.from || callInfo.chatId;
+    const isVideo = callInfo.isVideo === true;
     if (handled.has(callId) || accepting.has(callId)) return;
     accepting.add(callId);
-    let accepted = false;
+    let call = null;
     try {
-        // Answer immediately. A broken/blocked media URL must never prevent
-        // the incoming one-to-one call from being accepted.
         if (endedCalls.has(callId)) return;
-        await voip.acceptCall(callId);
-        accepted = true;
+        // Answer immediately on silence/black; real media is swapped in
+        // below once prepared, so a slow conversion never leaves the
+        // caller ringing.
+        call = voip.acceptIncoming({ id: callId, from, isVideo });
+        handled.add(callId);
+        call.once('ended', reason => markCallEnded(callId, reason));
         console.log('✅ Incoming call accepted immediately:', callId);
 
-        if (endedCalls.has(callId)) {
-            console.log('⏭️ Call ended immediately after acceptance:', callId);
-            return;
-        }
-
-        // Prefer .tourl's local file. It avoids third-party HTTP 403 responses.
-        // Fall back to the configured URL only when no saved local media works.
         const latest = getLatestCallMedia()?.file || '';
         const configured = isVideo ? VIDEO_URL : AUDIO_URL;
         const candidates = [...new Set([latest, configured].filter(Boolean))];
         let prepared = null;
         const errors = [];
-
         for (const candidate of candidates) {
             try {
                 prepared = await prepareMedia(candidate, isVideo);
@@ -1142,122 +997,90 @@ async function answerIncoming(voip, sock, callId, isVideo, replyJid) {
                 : 'Audio/video එකකට reply කරලා .tourl යවන්න, නැත්නම් DEFAULT_AUDIO_URL / DEFAULT_VIDEO_URL එකක් configure කරන්න.';
             const reason = `Incoming ${mediaType} call answered, but playback media is unavailable. ${hint} ${errors.join(' | ')}`;
             console.log('⚠️', reason);
-            try { await sock.sendMessage(replyJid, { text: `${texts.fail}\n${reason}\n\n${texts.footer}` }); } catch {}
+            try { await sock.sendMessage(from, { text: `${texts.fail}\n${reason}\n\n${texts.footer}` }); } catch {}
             await voip.hangup(callId).catch(() => {});
             return;
         }
 
-        if (endedCalls.has(callId)) {
-            console.log('⏭️ Call ended while preparing media:', callId);
+        if (endedCalls.has(callId) || call._ended) return;
+        if (isVideo && prepared.kind !== 'video') {
+            console.log('⚠️ Video playback media is not video; refusing silent audio-only downgrade.');
+            try { await sock.sendMessage(from, { text: `${texts.fail}\n\n${texts.footer}` }); } catch {}
+            await voip.hangup(callId).catch(() => {});
             return;
         }
 
-        // Decode and validate after accepting. This can no longer cause the
-        // incoming call to ring until a remote URL finishes downloading.
-        const pcm = await Promise.race([
-            getPcm(prepared.file),
-            sleep(PRE_DECODE_DEADLINE_MS).then(() => { throw new Error('Media decode exceeded the 10s deadline'); }),
-        ]);
-        if (!pcm.length) throw new Error('Media decoded to zero audio samples.');
-        if (isVideo) {
-            const localVideo = fileCache.get(prepared.file);
-            if (localVideo) await makeCallVideo(localVideo);
-        }
-
-        if (endedCalls.has(callId)) return;
-        await runPlayback(voip, sock, callId, isVideo, replyJid, prepared.file);
+        voip.playIncoming(call, prepared.file, isVideo);
+        console.log('▶️ Playing incoming call media:', callId, prepared.kind);
+        // Playlist end closes the call; this race is only a watchdog.
+        const watchdogMs = Math.max(30, Number(prepared.duration) || 0) * 1000 + 20000;
+        await Promise.race([call.waitForEnd(), sleep(watchdogMs)]);
+        if (!call._ended) await voip.hangup(callId).catch(() => {});
     } catch (e) {
         console.log('❌ Incoming call error:', e?.message || e);
         try {
-            if (accepted) await voip.hangup(callId);
-            else await voip.rejectCall(callId);
+            if (call) await voip.hangup(callId);
+            else await voip.reject(callId, from);
         } catch {}
         try {
-            await sock.sendMessage(replyJid, {
+            await sock.sendMessage(from, {
                 text: `${texts.fail}\n${e?.message || 'Unknown call error'}\n\n${texts.footer}`
             });
         } catch {}
-        setTimeout(() => handled.delete(callId), 60000);
     } finally {
         accepting.delete(callId);
+        setTimeout(() => handled.delete(callId), 60000);
     }
 }
 
-const ANSWERED_RE = /connected|active|answered|in_call|incall|established|accepted/i;
-
 async function setupVoip(sock) {
     fs.mkdirSync(process.env.TMP_DIR || './tmp', { recursive: true });
-    const voip = new Voip(sock, {
-        ffprobePath: FFPROBE,
-        voipLogLevel: config.voip.logLevel,
-        tmpDir: process.env.TMP_DIR || './tmp',
-        maxConcurrentCalls: MAX_CONCURRENT_CALLS,
+    const voip = await createVoipAdapter(sock, {
+        ffmpegPath: FFMPEG,
+        debug: String(config.voip.logLevel || '').toLowerCase() === 'debug',
     });
-
-    await voip.listen();
     VOIP = voip;
-    console.log(`${SESSION_LABEL} 📡 VoIP listening`);
+    console.log(`${SESSION_LABEL} 📡 VoIP listening (Elaina)`);
     console.log('BOT_STATE=online');
-
-    // Do not eagerly fetch config URLs: a stale/protected URL should not
-    // spam HTTP 403 at every reconnect. Selected media is prepared on demand.
     console.log('🎞️ Media loader ready (on-demand; saved uploads preferred).');
 
-    // call_incoming handles one-to-one audio/video calls and tracks outgoing calls.
-    voip.on('call_incoming', async (call) => {
-        const callId = call.callId;
-        const from = call.peerJid;
-        // Group voice calls are intentionally unsupported and must never be auto-accepted.
-        if (call.groupJid || String(from || '').endsWith('@g.us')) {
-            console.log('⏭️ Group call ignored (one-to-one calls only):', callId);
-            try { await voip.rejectCall(callId); } catch {}
-            return;
-        }
-        const replyJid = from;
-        const isVideo = call.video === true || call.isVideo === true ||
-            /video/i.test(String(call.mediaType ?? call.media ?? call.type ?? ''));
-        const outgoing = String(call.direction || '').toLowerCase().includes('out');
-        // Manual outgoing calls are handled by the library's native media pipeline.
+    // Elaina surfaces incoming offers on sock.ev 'call' (status/isVideo/
+    // isGroup/from/id). Its own signaling bridge consumes the same stanza
+    // for the WASM engine; acceptIncoming() then answers it.
+    sock.ev.on('call', async (calls) => {
+        for (const callInfo of calls || []) {
+            try {
+                const callId = callInfo.id;
+                if (!callId) continue;
+                if (['terminate', 'reject', 'timeout'].includes(callInfo.status)) {
+                    markCallEnded(callId, callInfo.status);
+                    continue;
+                }
+                if (callInfo.status !== 'offer') continue;
 
-        if (!CALL_ON) {
-            console.log('⏸️ auto call OFF → ignore:', from);
-            return;
-        }
-
-        console.log(`📞 ${outgoing ? 'OUTGOING' : 'INCOMING'} one-to-one ${isVideo ? 'video' : 'audio'} call | ${from}`);
-        console.log('mediaType:', call.mediaType, '| keys:', Object.keys(call).join(','));
-
-        if (outgoing) {
-            // VOIP.call(number, localMedia, ...) owns outgoing playback.
-            // Starting runPlayback() here would create a second pipeline and
-            // re-fetch stale config URLs (often the source of HTTP 403 errors).
-            console.log('📤 Outgoing call tracked by native media pipeline:', callId);
-            return;
-        }
-
-        await answerIncoming(voip, sock, callId, isVideo, replyJid);
-    });
-
-
-    voip.on('call_ended', (c) => {
-        const id = c?.callId ?? c?.call?.callId ?? c?.id;
-        console.log('📴 Call ended', id, '| reason:', c?.endReason ?? c?.reason ?? '');
-        if (id) {
-            endedCalls.add(id);
-            pendingOut.delete(id);
-            waiters.get(id)?.();
-            waiters.delete(id);
-            // Bound this guard set so long-running sessions do not grow forever.
-            if (endedCalls.size > 500) endedCalls.delete(endedCalls.values().next().value);
+                const from = callInfo.from || callInfo.chatId;
+                // Group calls are intentionally never auto-accepted.
+                if (callInfo.isGroup || callInfo.groupJid || String(from || '').endsWith('@g.us')) {
+                    console.log('⏭️ Group call ignored (one-to-one calls only):', callId);
+                    try { await voip.reject(callId, from); } catch {}
+                    continue;
+                }
+                if (!CALL_ON) {
+                    console.log('⏸️ auto call OFF → ignore:', from);
+                    continue;
+                }
+                if (getActiveVoipCalls(voip) >= MAX_CONCURRENT_CALLS) {
+                    console.log('⏭️ Call slot busy; rejecting incoming call:', callId);
+                    try { await voip.reject(callId, from); } catch {}
+                    continue;
+                }
+                console.log(`📞 INCOMING one-to-one ${callInfo.isVideo ? 'video' : 'audio'} call | ${from}`);
+                await answerIncoming(voip, sock, callInfo);
+            } catch (error) {
+                console.log('Call event error:', error?.message || error);
+            }
         }
     });
-    voip.on('call_outbound_audio_finished', (c) => {
-        waiters.get(c?.callId ?? c?.call?.callId)?.();
-    });
-    voip.on('call_state', (state) => {
-        console.log('📶 VoIP call state:', JSON.stringify(state));
-    });
-    voip.on('call_error', (e) => console.log('Call error:', e?.message ?? e));
 
     return voip;
 }
@@ -1322,6 +1145,24 @@ async function dialPrepared(kind, number, prepared, sock = null) {
 async function dialOut(kind, number, url) {
     await waitForVoip();
     return dialPrepared(kind, number, await resolveDialMedia(kind, url));
+}
+
+// Elaina group call (.gcall plugin): one group at a time, playlist media,
+// same conversion/limits as one-to-one manual calls.
+async function dialGroup(groupJid, url) {
+    const voip = await waitForVoip();
+    if (getActiveVoipCalls(voip) >= MAX_CONCURRENT_CALLS) {
+        throw new Error('A call is already active; wait for it to end first.');
+    }
+    const kind = /\.(mp4|mov|webm|mkv)(\?|$)/i.test(String(url || '')) ? 'video' : 'audio';
+    const prepared = await resolveDialMedia(kind, url);
+    const call = await voip.callGroup(groupJid, prepared.file, prepared.kind);
+    const callId = call?.callId ?? call?.id;
+    if (!callId) throw new Error('Group call did not return a callId.');
+    watchCall(call, 'group call');
+    call.once('ended', reason => markCallEnded(callId, reason));
+    await armAutoHangup(call, prepared.file, `group call ${callId}`);
+    return call;
 }
 
 async function handleDial(sock, m, jid, kind, rawArgs, reply) {
@@ -1528,7 +1369,13 @@ function senderNumbers(m) {
         m.sender,
         m.senderPn,
     ];
-    return [...new Set(candidates.filter(Boolean).map(value =>
+    // Only phone-number identities count for owner matching. An @lid value
+    // is an opaque id, not a phone number: its digits must never be compared
+    // against owner numbers (Elaina exposes the PN form as *Alt/*Pn fields).
+    return [...new Set(candidates.filter(Boolean).filter(value => {
+        const text = String(value);
+        return !text.includes('@') || text.endsWith('@s.whatsapp.net');
+    }).map(value =>
         clean(String(value).split('@')[0].split(':')[0])
     ).filter(Boolean))];
 }
@@ -1595,9 +1442,10 @@ async function executeCommand(sock, m) {
     ].filter(Boolean).map(value => String(value).toLowerCase());
     const normalizeJid = value => String(value || '').toLowerCase().replace(/:\\d+(?=@)/, '');
     const ownJids = new Set(ownIdentityValues.map(normalizeJid));
-    const ownNumbers = new Set(ownIdentityValues.map(value =>
-        clean(value.split('@')[0].split(':')[0])
-    ).filter(Boolean));
+    const ownNumbers = new Set(ownIdentityValues
+        .filter(value => !value.includes('@') || value.endsWith('@s.whatsapp.net'))
+        .map(value => clean(value.split('@')[0].split(':')[0]))
+        .filter(Boolean));
     const chatJid = normalizeJid(jid);
     const alternateChatJid = normalizeJid(m.key?.remoteJidAlt);
     const isBotSelfChat = ownJids.has(chatJid)
@@ -1628,7 +1476,7 @@ async function executeCommand(sock, m) {
             try {
                 const handled = await activePlugin.onMessage({
                     sock, m, jid, config, prefix, reply, text: trimmed,
-                    args: [], isOwner: !!m.key.fromMe,
+                    args: [], isOwner,
                     getCachedMessage, getCachedStatus,
                     state: { plugins: PLUGIN_LIST, pluginCount: PLUGIN_LIST.length }
                 });
@@ -1696,7 +1544,7 @@ async function executeCommand(sock, m) {
             command: name,
             text: rawArgs.join(' '),
             reply,
-            state: { callOn: CALL_ON, alwaysOffline: ALWAYS_OFFLINE, setAlwaysOffline, pluginCount: PLUGIN_LIST.length, plugins: PLUGIN_LIST, dbConnected: dbOn(), menuImageUrl: MENU_IMAGE_URL, connectImageUrl: CONNECT_IMAGE_URL },
+            state: { dialGroup, callOn: CALL_ON, alwaysOffline: ALWAYS_OFFLINE, setAlwaysOffline, pluginCount: PLUGIN_LIST.length, plugins: PLUGIN_LIST, dbConnected: dbOn(), menuImageUrl: MENU_IMAGE_URL, connectImageUrl: CONNECT_IMAGE_URL },
         };
         try {
             await plugin.run(ctx);
@@ -1813,12 +1661,10 @@ async function start() {
         console.log(`${SESSION_LABEL} 🔐 Session identity preflight approved.`);
     }
 
-    // v0.1.6 ships the WhatsApp Web protocol sync. Keep a known-good
-    // protocol fallback so a temporary version-endpoint outage cannot stop boot.
-    const latestVersion = await fetchLatestBaileysVersion().catch(() => null);
-    const version = Array.isArray(latestVersion?.version)
-        ? latestVersion.version
-        : [2, 3000, 1056491763];
+    // Use Elaina 1.4.7's bundled WhatsApp Web version. Deliberately do NOT
+    // fetchLatestBaileysVersion(): a newer protocol version than the pinned
+    // library was built for can break pairing/signaling, and boot must not
+    // depend on a version endpoint.
     // Never allow Baileys/libsignal to dump Signal SessionEntry ratchet objects.
     // A no-op logger is stricter than relying on the package's pino level handling.
     const logger = {
@@ -1827,19 +1673,35 @@ async function start() {
         child() { return this; },
     };
 
+    // Bounded media cache (Elaina reads config.mediaCache; it does not put
+    // one on the socket). Map-compatible get/set with a hard entry cap.
+    const mediaCacheStore = new Map();
+    const mediaCache = {
+        get: key => mediaCacheStore.get(key),
+        set: (key, value) => {
+            mediaCacheStore.delete(key);
+            mediaCacheStore.set(key, value);
+            while (mediaCacheStore.size > 64) {
+                mediaCacheStore.delete(mediaCacheStore.keys().next().value);
+            }
+        },
+    };
+
     const generation = ++socketGeneration;
     const sock = makeWASocket({
-        version,
         logger,
-        printQRInTerminal: false,
-        getMessage: async (key) => getCachedMessage(key?.id)?.message,
+        mediaCache,
+        // AnchorGuard is a separate optional package; never enable it here.
+        AnchorGuard: false,
+        getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
         browser: ['Ubuntu', 'Chrome', '20.0.04'],
-        performanceMode: 'balanced',
         keepAliveIntervalMs: 15000,
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
         markOnlineOnConnect: false,
         syncFullHistory: false,
+        shouldSyncHistoryMessage: () => false,
+        ...(NUMBER.startsWith('94') ? { countryCode: 'LK' } : {}),
         auth: {
             creds: state.creds,
             // Baileys' multi-file helper persists keys locally. Mirror every key
@@ -1855,6 +1717,7 @@ async function start() {
     });
 
     ACTIVE_SOCKET = sock;
+    sock.mediaCache = mediaCache;
     sock.public = BOT_MODE !== 'self';
 
     // Keep a live contact JID cache for status audience construction.
@@ -1885,7 +1748,13 @@ async function start() {
             pairAttempts++;
             await sleep(3000);
             try {
-                const code = await sock.requestPairingCode(NUMBER);
+                const customPairingCode = String(process.env.PAIRING_CODE || '').trim();
+                if (customPairingCode && customPairingCode.length !== 8) {
+                    throw new Error('PAIRING_CODE must be exactly 8 characters.');
+                }
+                const code = customPairingCode
+                    ? await sock.requestPairingCode(NUMBER, customPairingCode)
+                    : await sock.requestPairingCode(NUMBER);
                 const pretty = code?.match(/.{1,4}/g)?.join('-') || code;
                 console.log('\n🔑 PAIRING CODE: ' + pretty);
                 console.log('→ WhatsApp → Linked Devices → Link with phone number instead\n');

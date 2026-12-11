@@ -2,7 +2,7 @@
 // 🖼️ FULL PROFILE PICTURE (No Crop, Dominant Background)
 // =================================================
 import sharp from 'sharp';
-import * as B from '@dnuzi/baileys';
+import * as B from '@rexxhayanasi/elaina-baileys';
 
 const downloadContentFromMessage =
     B.downloadContentFromMessage ||
@@ -62,9 +62,12 @@ export default {
                 .jpeg({ quality: 85, chromaSubsampling: '4:2:0' })
                 .toBuffer();
 
-            const botId = sock.user?.id || sock.user?.jid;
-            if (!botId) throw new Error('Connected bot identity is unavailable.');
-            const botJid = botId.split(':')[0].replace(/\D/g, '') + '@s.whatsapp.net';
+            // Prefer the phone-number JID; sock.user.id may be an @lid.
+            const rawId = sock.user?.phoneNumber || sock.user?.id || sock.user?.jid;
+            if (!rawId) throw new Error('Connected bot identity is unavailable.');
+            const botJid = String(rawId).includes('@')
+                ? String(rawId).replace(/:\d+(?=@)/, '')
+                : String(rawId).replace(/\D/g, '') + '@s.whatsapp.net';
             const sizeKB = (finalBuffer.length / 1024).toFixed(1);
 
             await sock.updateProfilePicture(botJid, finalBuffer);

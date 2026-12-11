@@ -2,7 +2,7 @@
 // Self-contained: talks to WhatsApp's registration "exist" endpoint itself, so it shows the REAL
 // reason when something fails (the library just returns "error" and hides the cause).
 // Usage:  .check 94771234567     |     .check 94771234567,94777654321   (up to 10)
-import * as B from '@dnuzi/baileys';
+import * as B from '@rexxhayanasi/elaina-baileys';
 
 const MAX_NUMBERS = 10;
 const ENDPOINT = 'https://v.whatsapp.net/v2/exist';

@@ -1,4 +1,4 @@
-import { downloadContentFromMessage, downloadMediaMessage } from '@dnuzi/baileys';
+import { downloadContentFromMessage, downloadMediaMessage } from '@rexxhayanasi/elaina-baileys';
 import pino from 'pino';
 
 const logger = pino({ level: 'silent' });

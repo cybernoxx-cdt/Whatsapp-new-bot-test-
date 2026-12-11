@@ -11,10 +11,15 @@ export default {
     const mention = context.mentionedJid?.[0];
     const quotedParticipant = context.participant;
     const raw = String(text || args?.join(' ') || '').trim();
+    // Prefer the phone-number form; an @lid participant is used as-is
+    // (its digits are an opaque id, not a phone number).
+    const participantAlt = context.participantAlt || m.message?.extendedTextMessage?.contextInfo?.participantAlt;
+    const identity = mention || participantAlt || quotedParticipant || '';
     const number = (raw.match(/[0-9]{5,15}/)?.[0]) ||
-      String(mention || quotedParticipant || '').split('@')[0].split(':')[0].replace(/\D/g, '');
-    if (!number || number.length < 5 || number.length > 15) return reply('🖼️ *GET PROFILE PICTURE*\n\nUsage: .getpp 947XXXXXXXX\nOr reply to a user with .getpp');
-    const target = number + '@s.whatsapp.net';
+      (String(identity).endsWith('@lid') ? '' : String(identity).split('@')[0].split(':')[0].replace(/\D/g, ''));
+    const target = number ? number + '@s.whatsapp.net'
+      : (String(identity).endsWith('@lid') ? String(identity).replace(/:\d+(?=@)/, '') : '');
+    if (!target || (number && (number.length < 5 || number.length > 15))) return reply('🖼️ *GET PROFILE PICTURE*\n\nUsage: .getpp 947XXXXXXXX\nOr reply to a user with .getpp');
     try {
       const url = await sock.profilePictureUrl(target, 'image');
       if (!/^https:\/\//i.test(String(url || ''))) throw new Error('No public profile picture URL.');
@@ -24,7 +29,7 @@ export default {
       if (!type.startsWith('image/')) throw new Error('Profile picture response is not an image.');
       const buffer = Buffer.from(await response.arrayBuffer());
       if (!buffer.length || buffer.length > 12 * 1024 * 1024) throw new Error('Invalid profile image size.');
-      await sock.sendMessage(jid, { image: buffer, caption: '🖼️ *PROFILE PICTURE*\n👤 +' + number + '\n✦ GOD VOIP MD' }, { quoted: m });
+      await sock.sendMessage(jid, { image: buffer, caption: '🖼️ *PROFILE PICTURE*\n👤 ' + (number ? '+' + number : target) + '\n✦ Zero MD' }, { quoted: m });
       try { await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }); } catch {}
     } catch (e) {
       await reply('❌ Profile picture unavailable. User may have no picture or privacy restrictions.\n' + String(e?.message || '').slice(0, 140));

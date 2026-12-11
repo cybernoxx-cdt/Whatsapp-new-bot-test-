@@ -90,11 +90,13 @@ export default {
             config.texts.footer,
         ].join('\n');
 
+        // One button type only: mixed native-flow kinds render as
+        // "unsupported" on current WhatsApp clients (Elaina constraint).
         const nativeFlow = [
-            ...(number ? [{ text: '📋 Copy Owner Number', copy: `+${number}` }] : []),
-            ...(waLink ? [{ text: '💬 Open WhatsApp', url: waLink }] : []),
             { text: '🏓 Ping Test', id: `${prefix}ping` },
             { text: '📜 Command Menu', id: `${prefix}menu` },
+            { text: '👑 Owner', id: `${prefix}owner` },
+            { text: '✨ Elaina Features', id: `${prefix}elaina` },
         ];
 
         let image;

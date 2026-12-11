@@ -42,11 +42,11 @@ export default {
                 config.texts.footer,
             ].join('\n'),
             footer: `Developed By ${config.developerName || 'Shavendra Dampriya'}`,
+            // One button type only (mixed kinds render unsupported).
             nativeFlow: [
-                { text: '📋 Copy Owner Number', copy: `+${number}` },
-                { text: '🔗 Copy WhatsApp Link', copy: waLink },
-                { text: '💬 Open WhatsApp', url: waLink },
                 { text: '🏓 Ping Test', id: `${prefix}ping` },
+                { text: '📜 Command Menu', id: `${prefix}menu` },
+                { text: '✨ Elaina Features', id: `${prefix}elaina` },
             ],
         }, { quoted: m });
     },

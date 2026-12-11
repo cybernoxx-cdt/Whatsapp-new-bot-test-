@@ -1,21 +1,11 @@
 # ▱ ▰ 𝗭𝗈𝗋𝗈 𝗠𝖣 ▰ ▱
 
-> **Runtime:** Node.js 20 · Baileys fork `@dnuzi/baileys@0.1.6` (pinned — re-test call handling before changing versions).
-> **Call limit:** at most 10 concurrent calls (`MAX_CONCURRENT_CALLS`); the limit is a hard cap and cannot exceed 50.
-> **MongoDB:** `MONGODB_URI` is required for session persistence on GitHub Actions; without it the bot cannot save its session and will need re-pairing after every restart.
-> **Env:** copy `.env.example` to `.env` and fill in the required secrets — never commit real secrets.
+> **Runtime:** Node.js 20+ (22 recommended) · `@rexxhayanasi/elaina-baileys@1.4.7` (exact pin — re-test call handling before changing versions).
+> **Calls:** Elaina VoIP (`makeVoipClient`) — one active call per linked device/session; `.acall` / `.vcall` / `.gcall` play converted media via playlist and end when it finishes. Incoming one-to-one auto-answer is best-effort via the adapter in `lib/elaina-voip.js` and needs a live test after deploy.
+> **MongoDB:** `MONGODB_URI` is required for session persistence on GitHub Actions; without it the bot cannot save its session and will need re-pairing after every restart. Existing multi-file session format is kept (restored to disk, mirrored back to MongoDB) — no session-format migration.
+> **Env:** copy `.env.example` to `.env` and fill in the required secrets — never commit real secrets. Optional `PAIRING_CODE` (exactly 8 characters) requests a custom pairing code locally.
 
-> **Runtime:** Node.js 20 · Baileys fork `@dnuzi/baileys@0.1.6` (pinned — re-test call handling before changing versions).
-> **Call limit:** at most 10 concurrent calls (`MAX_CONCURRENT_CALLS`); the limit is a hard cap and cannot exceed 50.
-> **MongoDB:** `MONGODB_URI` is required for session persistence on GitHub Actions; without it the bot cannot save its session and will need re-pairing after every restart.
-> **Env:** copy `.env.example` to `.env` and fill in the required secrets — never commit real secrets.
-
-> **Runtime:** Node.js 20 · Baileys fork `@dnuzi/baileys@0.1.6` (pinned — re-test call handling before changing versions).
-> **Call limit:** at most 10 concurrent calls (`MAX_CONCURRENT_CALLS`); the limit is a hard cap and cannot exceed 50.
-> **MongoDB:** `MONGODB_URI` is required for session persistence on GitHub Actions; without it the bot cannot save its session and will need re-pairing after every restart.
-> **Env:** copy `.env.example` to `.env` and fill in the required secrets — never commit real secrets.
-
-WhatsApp VoIP bot using `@dnuzi/baileys` 0.1.3.
+WhatsApp VoIP bot using `@rexxhayanasi/elaina-baileys` 1.4.7 (ESM, native-flow button menus, LID/PN-aware owner checks).
 
 ## Commands
 
@@ -27,6 +17,7 @@ WhatsApp VoIP bot using `@dnuzi/baileys` 0.1.3.
 - `.self` — owner-only command mode.
 - `.public` — public mode for non-owner, non-owner-only commands. VOIP dialing and owner-only plugins remain protected.
 - `.call on|off`, `.call-menu`, `.c-ping`, `.vv`.
+- `.elaina` — Elaina features help: `.album <url> <url>`, `.channel info|follow|unfollow <id>@newsletter`, `.calllink audio|video`, `.setpp` (reply to image, owner), `.gcall <media-url>` (in a group, owner).
 
 ## Media behavior
 
@@ -70,7 +61,7 @@ Never commit WhatsApp session credentials, API keys, database connection strings
 Configure `config.voip.maxConcurrentCalls` in `config.js` (supported range: 1–5; default: 2). The same value controls the VoIP engine capacity and the maximum number of recipients accepted by each `.vcall` / `.acall` command. Duplicate numbers are rejected, and per-recipient call failures are reported independently.
 
 ## Call updates
-- Call limit: `config.voip.maxConcurrentCalls` (default 10) or env `CALL_LIMIT` (max 50). Old "1–5" note above is superseded.
+- Elaina supports one active call per linked device, so calls are serialized per session regardless of `CALL_LIMIT`.
 - `.acall 9477xxxxxxx,9476xxxxxxx [link]` / `.vcall ...` dial many numbers at once; media is converted only once.
 - Any audio link/file (mp3, m4a, wav, no extension...) is auto-converted to `.ogg` (Opus); any video to `.mp4` (H.264). Type is detected from the real content, not the URL.
 

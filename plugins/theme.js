@@ -1,8 +1,9 @@
 // .theme — GOD VOIP MD WhatsApp chat theme manager
-// @dnuzi/baileys v0.1.6: nativeFlow selection menus + CHAT_THEME_SETTING helpers.
+// Elaina Baileys: nativeFlow selection menus + CHAT_THEME_SETTING via lib/chat-theme.js.
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { applyChatTheme, presetSetting, colorSetting } from '../lib/chat-theme.js';
 
 const THEMES = {
     blue: { id: 'Default-Blue@Minimal', label: '🔵 Default Blue' },
@@ -96,23 +97,17 @@ function commandId(prefix, targetJid, action) {
 }
 
 async function applyPreset(sock, targetJid, themeId) {
-    if (typeof sock.setChatTheme !== 'function') {
-        throw new Error('setChatTheme() is unavailable. Verify @dnuzi/baileys v0.1.6 is installed.');
-    }
-    await sock.setChatTheme(targetJid, themeId);
+    await applyChatTheme(sock, targetJid, presetSetting(themeId));
     await saveSettings(targetJid, { preset: themeId });
 }
 
 async function applyColor(sock, targetJid, light, dark, doodle) {
-    if (typeof sock.setChatThemeColor !== 'function') {
-        throw new Error('setChatThemeColor() is unavailable. Verify @dnuzi/baileys v0.1.6 is installed.');
-    }
     const settings = {
         backgroundLightArgb: light >>> 0,
         backgroundDarkArgb: dark >>> 0,
         isDoodleEnabled: Boolean(doodle),
     };
-    await sock.setChatThemeColor(targetJid, settings);
+    await applyChatTheme(sock, targetJid, colorSetting(settings));
     await saveSettings(targetJid, {
         light: settings.backgroundLightArgb,
         dark: settings.backgroundDarkArgb,
@@ -146,7 +141,8 @@ async function sendThemeMenu(sock, jid, quoted, prefix, targetJid) {
             '*Custom RGB:* ' + prefix + 'theme ' + targetJid + ' color #RRGGBB\n' +
             '*Light + Dark:* ' + prefix + 'theme ' + targetJid + ' color #RRGGBB #RRGGBB\n' +
             '*ARGB:* #AARRGGBB is also supported.\n\n' +
-            'Doodle changes keep your last custom RGB colors.',
+            'Doodle changes keep your last custom RGB colors.\n' +
+            '*No buttons? Type:* ' + prefix + 'theme blue | emerald | pink | purple | green',
         footer: '✦ GOD VOIP MD',
         nativeFlow: [
             { text: '🎨 Select Theme', sections: [{ title: 'Official WhatsApp Presets', rows: presetRows }] },

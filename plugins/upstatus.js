@@ -1,6 +1,6 @@
 // GOD VOIP MD — HD WhatsApp Status uploader
 // Reply to an image/video with: .upstatus Your title here
-import { downloadContentFromMessage } from '@dnuzi/baileys';
+import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
 
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 function unwrap(message) {
@@ -82,9 +82,9 @@ export default {
         throw new Error('WhatsApp contact list has not synced yet. Wait for contact sync after reconnecting, then try again.');
       }
 
-      // @dnuzi/baileys documents sendStatus() for status stories.
-      // Do not fall back to a fabricated self-JID or a normal chat send.
-      const sent = await sock.sendStatus(payload, { statusJidList: viewers });
+      // Elaina has no sock.sendStatus(): status stories are sendMessage()
+      // to status@broadcast with an explicit statusJidList audience.
+      const sent = await sock.sendMessage('status@broadcast', payload, { statusJidList: viewers });
       if (!sent?.key?.id) {
         throw new Error('WhatsApp did not return a status message ID; upload cannot be confirmed.');
       }

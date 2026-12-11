@@ -52,11 +52,10 @@ export default {
                 return reply('❌ *Usage:* `' + prefix + 'privacy report 94771234567 spam|inappropriate|offensive`');
             }
             try {
-                await sock.reportSpam(number + '@s.whatsapp.net', {
-                    reason,
-                    block: false,
-                    deleteChat: false,
-                });
+                // Elaina reportSpam(jid, { flow, source }) sends a chat-level
+                // report only; it does not block or delete the chat. The
+                // reason word is kept for command compatibility/logging.
+                await sock.reportSpam(number + '@s.whatsapp.net');
                 return reply('✅ *Spam report submitted*\n📱 Number: +' + number + '\n📝 Reason: ' + reason + '\n🔒 No automatic block or chat deletion was requested.');
             } catch (error) {
                 return reply('⚠️ Spam report failed: ' + (error?.message || 'Unknown error'));

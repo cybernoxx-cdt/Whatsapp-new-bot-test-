@@ -1,5 +1,5 @@
 // GOD VOIP MD — save a viewed WhatsApp status to the connected account inbox
-import { downloadContentFromMessage } from '@dnuzi/baileys';
+import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
 function unwrap(message) {
   let current = message || {};
   for (let i = 0; i < 8; i++) {

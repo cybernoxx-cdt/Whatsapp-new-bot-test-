@@ -1,49 +1,39 @@
-// Idempotently patch @dnuzi/baileys so CHAT_THEME_SETTING is relayed
-// with WhatsApp's required chat_theme media type (DanuZz theme snippet).
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+// Idempotently patch @rexxhayanasi/elaina-baileys so CHAT_THEME_SETTING
+// protocol messages are relayed with WhatsApp's required `chat_theme`
+// mediatype. Elaina's getMediaType() has no chat-theme branch; without the
+// mediatype attribute the stanza is ignored by clients.
+//
+// Runs as postinstall. Fails loudly if the pinned library layout changes,
+// rather than silently shipping a broken .theme command.
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-const packageRoot = path.resolve('node_modules/@dnuzi/baileys');
+const file = path.resolve('node_modules/@rexxhayanasi/elaina-baileys/src/Socket/messages-send.js');
 
-async function findFiles(directory, wanted, found = []) {
-    let entries;
-    try {
-        entries = await readdir(directory, { withFileTypes: true });
-    } catch (error) {
-        if (error.code === 'ENOENT') return found;
-        throw error;
+let source;
+try {
+    source = await readFile(file, 'utf8');
+} catch (error) {
+    if (error.code === 'ENOENT') {
+        throw new Error('Could not find Elaina messages-send.js; chat theme patch was not applied.');
     }
-    for (const entry of entries) {
-        const fullPath = path.join(directory, entry.name);
-        if (entry.isDirectory()) await findFiles(fullPath, wanted, found);
-        else if (entry.isFile() && entry.name === wanted) found.push(fullPath);
-    }
-    return found;
+    throw error;
 }
 
-const files = await findFiles(packageRoot, 'messages-send.js');
-if (!files.length) {
-    throw new Error('Could not find @dnuzi/baileys messages-send.js; chat theme patch was not applied.');
+if (source.includes("return 'chat_theme';")) {
+    console.log('[chat-theme-patch] Elaina chat_theme mediatype already present.');
+    process.exit(0);
 }
 
-let patchedCount = 0;
-for (const file of files) {
-    const source = await readFile(file, 'utf8');
-    if (/isChatTheme\s*=\s*message\.protocolMessage\?\.type/.test(source) && /chat_theme/.test(source)) {
-        continue;
-    }
-
-    const declaration = /const\s+mediaType\s*=\s*originalMediaType\s*\|\|\s*getMediaType\(message\)\s*;?/;
-    if (!declaration.test(source)) {
-        throw new Error('Unsupported messages-send.js layout; refusing to guess patch location: ' + file);
-    }
-
-    const replacement = [
-        'const isChatTheme = message.protocolMessage?.type === proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING;',
-        "const mediaType = originalMediaType || (isChatTheme ? 'chat_theme' : getMediaType(message));",
-    ].join('\n');
-    await writeFile(file, source.replace(declaration, replacement), 'utf8');
-    patchedCount++;
+const anchor = "        else if (message.interactiveResponseMessage) {\n            return 'native_flow_response';\n        }";
+if (!source.includes(anchor)) {
+    throw new Error('Unsupported Elaina messages-send.js layout; refusing to guess patch location: ' + file);
 }
 
-console.log('[chat-theme-patch] @dnuzi/baileys theme media type ready; patched ' + patchedCount + ' file(s).');
+const patched = source.replace(anchor, anchor + `
+        else if (message.protocolMessage?.type === 34 || message.protocolMessage?.chatThemeSetting) {
+            return 'chat_theme';
+        }`);
+
+await writeFile(file, patched, 'utf8');
+console.log('[chat-theme-patch] Elaina theme media type ready; patched 1 file(s).');
