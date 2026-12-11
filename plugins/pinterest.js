@@ -32,10 +32,10 @@ export default {
             return reply('🖼️ *Pinterest Image Search*\n\nUsage: .pinterest anime wallpaper\n\n> Up to 15 images will be sent together as a WhatsApp album.');
         }
         if (!API_KEY) {
-            return reply('❌ MOCHI_API_KEY GitHub Secret එක configure කරලා නැහැ.');
+            return reply('❌ The MOCHI_API_KEY GitHub Secret is not configured.');
         }
 
-        const status = await reply('🔎 Pinterest images සොයනවා...\n> ' + query);
+        const status = await reply('🔎 Searching Pinterest images...\n> ' + query);
         try {
             const endpoint = new URL(API_URL);
             endpoint.searchParams.set('q', query);
@@ -68,7 +68,7 @@ export default {
             }).filter(Boolean).slice(0, 15);
 
             if (!images.length) {
-                return reply('😕 *No Pinterest images found.*\n\nවෙනත් keyword එකක් try කරන්න.');
+                return reply('😕 *No Pinterest images found.*\n\nTry another keyword.');
             }
 
             const creator = cleanText(payload.creator, 80);

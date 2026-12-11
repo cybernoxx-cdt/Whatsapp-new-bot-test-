@@ -12,8 +12,8 @@ export default {
    try {
     const enabled=await state.setAlwaysOffline(arg==='on');
     return reply(enabled
-     ? '👻 *Always Offline: ON*\nOnline penanne na, last seen eka penawa. Restart kalath ON eke thiyenawa.'
-     : '🟢 *Always Offline: OFF*\nDan online penawa.');
+     ? '👻 *Always Offline: ON*\nOnline status is hidden, last seen is shown. It stays ON after restart.'
+     : '🟢 *Always Offline: OFF*\nOnline status is now shown.');
    } catch(e) { return reply('❌ Could not save setting: '+e.message); }
   }
   return reply('👻 *Always Offline:* '+(state?.alwaysOffline!==false?'ON':'OFF')+'\n🔐 Stored separately for this connected session.');

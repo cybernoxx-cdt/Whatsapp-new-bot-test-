@@ -58,7 +58,7 @@ export default {
   async run(c) {
     const command = String(c.m?.message?.conversation || c.m?.message?.extendedTextMessage?.text || '').trim().slice(c.prefix.length).split(/\s+/)[0]?.toLowerCase();
     const media = quotedMedia(c.m);
-    if (!media) return c.reply('🖼️ Image/video/sticker එකකට reply කරලා .sticker යවන්න.\nCustom pack: .take <pack name>');
+    if (!media) return c.reply('🖼️ Reply to an image/video/sticker and send .sticker\nCustom pack: .take <pack name>');
     const packName = command === 'take' || command === 'rename' || command === 'stake'
       ? clean(c.text || c.args?.join(' '), 60) : 'GOD VOIP MD';
     if ((command === 'take' || command === 'rename' || command === 'stake') && !packName) return c.reply('Usage: .take <pack name>');

@@ -97,7 +97,7 @@ export default {
   ownerOnly: true,
   async run({ sock, jid, m, reply, getCachedMessage }) {
     const context = getContext(m.message);
-    if (!context?.quotedMessage) return reply('Media message එකකට reply කරලා .vv යවන්න.');
+    if (!context?.quotedMessage) return reply('Reply to a media message and send .vv');
 
     // Do not attempt to bypass View Once protections.
     // Prefer the ORIGINAL message the bot cached (quoted copies have no media path).
@@ -106,10 +106,10 @@ export default {
     if (!cached) {
       const q = findMedia(context.quotedMessage);
       if (q && !q.content?.url && !q.content?.directPath) {
-        return reply('⚠️ මේ media එක bot එක online ඉන්න වෙලාවේ ආපු එකක් නෙවෙයි (restart එකට කලින්), ඒක නිසා download කරන්න බෑ.\n\n✅ Bot restart කරලා *අලුතින්* එන media එකකට reply කරලා .vv යවන්න. (index.js, plugins/vv.js දෙකම අලුත් version එක තියෙන්න ඕනේ)');
+        return reply('⚠️ This media did not arrive while the bot was online (it is from before the restart), so it cannot be downloaded.\n\n✅ Reply to *new* media that arrives after the bot restart and send .vv (both index.js and plugins/vv.js must be the new version)');
       }
     }
-    if (containsViewOnce(quoted) || containsViewOnce(context.quotedMessage)) return reply('🔒 View Once media සඳහා .vv download කිරීම support කරන්නේ නැහැ. Senderගෙන් normal media එකක් ලෙස නැවත share කරන්න කියන්න.');
+    if (containsViewOnce(quoted) || containsViewOnce(context.quotedMessage)) return reply('🔒 .vv download is not supported for View Once media. Ask the sender to share it again as normal media.');
 
     try {
       const found = await getQuotedBuffer(sock, context, jid, quoted, cached);

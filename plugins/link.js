@@ -44,18 +44,18 @@ function getMedia(ctx) {
 
 async function download(found) {
     if (!found.node?.url && !found.node?.directPath) {
-        throw new Error('Media download path එක හමු වුණේ නැහැ. Media එක නැවත WhatsApp එකෙන් එවන්න.');
+        throw new Error('Media download path not found. Send the media again from WhatsApp.');
     }
     const stream = await downloadContentFromMessage(found.node, found.type);
     const chunks = [];
     let total = 0;
     for await (const chunk of stream) {
         total += chunk.length;
-        if (total > 150 * 1024 * 1024) throw new Error('File එක 150 MB limit එක ඉක්මවා ඇත.');
+        if (total > 150 * 1024 * 1024) throw new Error('The file exceeds the 150 MB limit.');
         chunks.push(Buffer.from(chunk));
     }
     const buffer = Buffer.concat(chunks);
-    if (!buffer.length) throw new Error('Downloaded media එක හිස්.');
+    if (!buffer.length) throw new Error('Downloaded media is empty.');
     return buffer;
 }
 
@@ -66,14 +66,14 @@ export default {
     ownerOnly: true,
 
     async run(ctx) {
-        if (!KEY) return ctx.reply('❌ DNUZ_API_KEY එක hosting environment secrets වලට add කරන්න.');
+        if (!KEY) return ctx.reply('❌ Add DNUZ_API_KEY to the hosting environment secrets.');
         const found = getMedia(ctx);
-        if (found?.viewOnce) return ctx.reply('🔒 View Once media සඳහා .link upload කිරීම support කරන්නේ නැහැ. Senderගෙන් normal media එකක් ලෙස නැවත share කරන්න කියන්න.');
-        if (!found) return ctx.reply('📎 Image / Video / Audio / Document එකකට reply කරලා .link යවන්න.');
+        if (found?.viewOnce) return ctx.reply('🔒 .link upload is not supported for View Once media. Ask the sender to share it again as normal media.');
+        if (!found) return ctx.reply('📎 Reply to an image / video / audio / document and send .link');
         const _mime = found.node.mimetype || '';
         if (!ALLOWED_MIME_PREFIXES.some(p => _mime.startsWith(p))) return ctx.reply('❌ Only image, audio and video media can be uploaded.');
 
-        const status = await ctx.reply('⏳ Media එක DNUZ වෙත upload කරනවා...');
+        const status = await ctx.reply('⏳ Uploading media to DNUZ...');
         try {
             const buffer = await download(found);
             const mime = found.node.mimetype || 'application/octet-stream';

@@ -23,17 +23,17 @@ function mediaOf(message) {
   return null;
 }
 async function toBuffer(node, type) {
-  if (!node?.url && !node?.directPath) throw new Error('Status media download path එක හමු වුණේ නැහැ.');
+  if (!node?.url && !node?.directPath) throw new Error('Status media download path not found.');
   const stream = await downloadContentFromMessage(node, type);
   const chunks = [];
   let size = 0;
   for await (const chunk of stream) {
     size += chunk.length;
-    if (size > 150 * 1024 * 1024) throw new Error('Status එක 150 MB limit එක ඉක්මවා ඇත.');
+    if (size > 150 * 1024 * 1024) throw new Error('The status exceeds the 150 MB limit.');
     chunks.push(Buffer.from(chunk));
   }
   const buffer = Buffer.concat(chunks);
-  if (!buffer.length) throw new Error('Status media එක හිස්.');
+  if (!buffer.length) throw new Error('Status media is empty.');
   return buffer;
 }
 function ownInbox(sock) {
@@ -57,9 +57,9 @@ export default {
       const cached = ctx.getCachedMessage?.(id);
       if (cached) found = mediaOf(cached.message);
     }
-    if (!found) return ctx.reply('Status video/photo එකට reply කරලා *.save* යවන්න. Bot එක status එක view කරලා තිබිය යුතුයි.');
+    if (!found) return ctx.reply('Reply to a status video/photo and send *.save*. The bot must have viewed the status.');
     const inbox = ownInbox(ctx.sock);
-    if (!inbox) return ctx.reply('❌ Bot connected number එක හඳුනාගන්න බැරි වුණා.');
+    if (!inbox) return ctx.reply('❌ Could not identify the bot connected number.');
     try {
       const buffer = await toBuffer(found.node, found.type);
       const mime = found.node.mimetype || (found.type === 'video' ? 'video/mp4' : found.type === 'image' ? 'image/jpeg' : 'application/octet-stream');
@@ -70,7 +70,7 @@ export default {
       else if (found.type === 'audio') payload = { audio: buffer, mimetype: mime, ptt: false };
       else payload = { document: buffer, mimetype: mime, fileName: found.node.fileName || 'status-file', caption };
       await ctx.sock.sendMessage(inbox, payload);
-      await ctx.reply('✅ Status එක bot connected number එකේ inbox එකට save කළා.');
+      await ctx.reply('✅ Status saved to the bot connected number inbox.');
     } catch (error) {
       await ctx.reply('❌ .save error: ' + String(error?.message || error).slice(0, 200));
     }

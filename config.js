@@ -58,7 +58,7 @@ export default {
     },
 
     texts: {
-        fail: '⚠️ Call media playback failed. Media URL එක සහ FFmpeg/ffprobe logs පරීක්ෂා කරන්න.',
+        fail: '⚠️ Call media playback failed. Check the media URL and FFmpeg/ffprobe logs.',
         ownerOnly: '🔒 Owner only.',
         footer: '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
     },

@@ -53,7 +53,7 @@ async function guard(ctx, { group = true, botAdmin = false } = {}) {
             const me = (meta?.participants || []).find((p) =>
                 ids.includes(bare(p.id)) || ids.includes(bare(p.lid)) || ids.includes(bare(p.phoneNumber)));
             if (!me?.admin) {
-                await ctx.reply('❌ *Bot admin nemei!* Bot wa group admin karanna issella.');
+                await ctx.reply('❌ *Bot is not an admin!* Make the bot a group admin first.');
                 return null;
             }
         }
@@ -63,11 +63,11 @@ async function guard(ctx, { group = true, botAdmin = false } = {}) {
 
 const ADD_STATUS = {
     200: '✅ Added',
-    403: '🔒 Privacy — invite link yawanna oni',
-    408: '⏳ Recently left / invite yawanna oni',
+    403: '🔒 Privacy — send an invite link',
+    408: '⏳ Recently left / send an invite link',
     409: 'ℹ️ Already in group',
     401: '🚫 Blocked',
-    404: '❌ Number eka WhatsApp na',
+    404: '❌ Number is not on WhatsApp',
     419: '👥 Group full',
 };
 
@@ -79,7 +79,7 @@ function participantCmd(name, aliases, action, title, icon, verb) {
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
             const list = targets(ctx);
-            if (!list.length) return ctx.reply('❌ *Mention, reply, or number ekak denna!*');
+            if (!list.length) return ctx.reply('❌ *Mention, reply, or give a number!*');
             try {
                 const res = await ctx.sock.groupParticipantsUpdate(ctx.jid, list, action);
                 const lines = (res?.length ? res : list.map((jid) => ({ jid, status: '200' }))).map((r) => {
@@ -128,7 +128,7 @@ export default [
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
             const c = ctx.m?.message?.extendedTextMessage?.contextInfo;
-            if (!c?.stanzaId) return ctx.reply('❌ *Delete karanna oni message ekata reply karanna!*');
+            if (!c?.stanzaId) return ctx.reply('❌ *Reply to the message you want to delete!*');
             await ctx.sock.sendMessage(ctx.jid, {
                 delete: {
                     remoteJid: ctx.jid,
@@ -169,7 +169,7 @@ export default [
                 const list = wanted.length
                     ? reqs.filter((r) => wanted.includes(bare(r.jid))).map((r) => r.jid)
                     : reqs.map((r) => r.jid);
-                if (!list.length) return ctx.reply('❌ *Pending join requests na!*');
+                if (!list.length) return ctx.reply('❌ *No pending join requests!*');
                 const res = await ctx.sock.groupRequestParticipantsUpdate(ctx.jid, list, action);
                 const ok = (res || []).filter((r) => String(r.status) === '200').length;
                 await ctx.reply(box(action === 'approve' ? '✅ APPROVE REQUESTS' : '❎ REJECT REQUESTS', [
@@ -238,7 +238,7 @@ export default [
             if (!g) return;
             try {
                 const code = await ctx.sock.groupInviteCode(ctx.jid);
-                if (!code) return ctx.reply('❌ *Invite link eka ganna bari una!*');
+                if (!code) return ctx.reply('❌ *Could not get the invite link!*');
                 await ctx.reply(box('🔗 GROUP LINK', [`🌐  Link : https://chat.whatsapp.com/${code}`], ctx.config));
             } catch (e) {
                 await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
@@ -270,7 +270,7 @@ export default [
         async run(ctx) {
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
-            if (!ctx.text) return ctx.reply('❌ *Aluth group name eka denna!*');
+            if (!ctx.text) return ctx.reply('❌ *Give a new group name!*');
             try {
                 await ctx.sock.groupUpdateSubject(ctx.jid, ctx.text.slice(0, 100));
                 await ctx.reply(box('✏️ GROUP NAME', [`📛  New Name : ${ctx.text}`, '✅  Status : Updated'], ctx.config));
@@ -286,7 +286,7 @@ export default [
         async run(ctx) {
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
-            if (!ctx.text) return ctx.reply('❌ *Aluth description eka denna!*');
+            if (!ctx.text) return ctx.reply('❌ *Give a new description!*');
             try {
                 await ctx.sock.groupUpdateDescription(ctx.jid, ctx.text);
                 await ctx.reply(box('📝 GROUP DESCRIPTION', ['📄  Description : Updated', '✅  Status : Done'], ctx.config));
@@ -304,7 +304,7 @@ export default [
             if (!g) return;
             const quoted = ctx.m?.message?.extendedTextMessage?.contextInfo?.quotedMessage;
             const imgMsg = ctx.m?.message?.imageMessage || quoted?.imageMessage;
-            if (!imgMsg) return ctx.reply('❌ *Image ekakata reply karanna, nathnam caption ekath ekka image eka ewanna!*');
+            if (!imgMsg) return ctx.reply('❌ *Reply to an image, or send an image with the command as caption!*');
             try {
                 const stream = await downloadContentFromMessage(imgMsg, 'image');
                 const chunks = [];
@@ -374,7 +374,7 @@ export default [
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
             const c = ctx.m?.message?.extendedTextMessage?.contextInfo;
-            if (!c?.stanzaId) return ctx.reply(`❌ *${action} karanna oni message ekata reply karanna!*`);
+            if (!c?.stanzaId) return ctx.reply(`❌ *Reply to the message you want to ${action}!*`);
             const durations = { '1d': 86400, '7d': 604800, '30d': 2592000 };
             const arg = String(ctx.args?.[0] || '1d').toLowerCase();
             const time = durations[arg] || (Object.values(durations).includes(Number(arg)) ? Number(arg) : 86400);
@@ -407,7 +407,7 @@ export default [
             if (!ctx.isOwner) return;
             const match = String(ctx.text || '').match(/chat\.whatsapp\.com\/([0-9A-Za-z]{20,24})/);
             const code = match?.[1] || String(ctx.text || '').trim();
-            if (!code) return ctx.reply('❌ *Group invite link eka denna!*');
+            if (!code) return ctx.reply('❌ *Give a group invite link!*');
             try {
                 const groupJid = await ctx.sock.groupAcceptInvite(code);
                 await ctx.reply(box('➕ BOT JOINED', [`👥  Group : ${groupJid || 'Joined'}`, '✅  Status : Joined'], ctx.config));

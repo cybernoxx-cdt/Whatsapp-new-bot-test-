@@ -1,6 +1,6 @@
 // ============================================================
 //  ▱ ▰ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰ ▱
-//  Pair code (logs) → session MongoDB එකේ save • Auto call + .vcall / .acall (multi-call, auto convert)
+//  Pair code (logs) → session saved in MongoDB • Auto call + .vcall / .acall (multi-call, auto convert)
 // ============================================================
 
 import * as B from '@rexxhayanasi/elaina-baileys';
@@ -436,15 +436,15 @@ const STATUS_TEXT = () =>
 `📞 *Auto Call:* ${statusIcon()}
 
 ${CALL_ON
-    ? 'එන one-to-one calls සඳහා පමණක් configured media auto play වෙනවා.'
-    : 'ඔයා ON කරනකම් bot එක calls ignore කරනවා.'}
+    ? 'Configured media auto-plays only for incoming one-to-one calls.'
+    : 'The bot ignores calls until you turn it ON.'}
 
-සියලු commands සඳහා ${prefix}call-menu use කරන්න.
+Use ${prefix}call-menu for all commands.
 
 ${texts.footer}`;
 
 // ================= SETTINGS (ON/OFF) =================
-// MongoDB තියෙනවා නම් එහි save වෙනවා, නැත්නම් ./data/settings.json
+// Saved in MongoDB if available, otherwise ./data/settings.json
 const Setting = mongoose.models.Setting || mongoose.model('Setting', new mongoose.Schema({
     key: { type: String, unique: true },
     value: mongoose.Schema.Types.Mixed,
@@ -921,7 +921,7 @@ const accepting = new Set();
 const pendingOut = new Map();   // outgoing calls waiting for the other side to answer
 let VOIP = null;                // current Elaina VoIP adapter (set after connect)
 let voipInitPromise = null;     // resolves only after the Elaina VoIP client connects
-let manualDialing = 0;          // .vcall / .acall වලින් යවන calls auto-handler එකෙන් ignore කරන්න
+let manualDialing = 0;          // ignore .vcall / .acall calls in the auto-handler
 let dialStartQueue = Promise.resolve(); // serialize call-slot checks so parallel targets cannot race
 let presencePulseTimer = null;
 function pulseOnlinePresence(sock) {
@@ -1016,7 +1016,7 @@ async function answerIncoming(voip, sock, callInfo) {
             const mediaType = isVideo ? 'video' : 'audio';
             const hint = candidates.length
                 ? 'Saved .tourl media and configured URL were both unavailable or invalid.'
-                : 'Audio/video එකකට reply කරලා .tourl යවන්න, නැත්නම් DEFAULT_AUDIO_URL / DEFAULT_VIDEO_URL එකක් configure කරන්න.';
+                : 'Reply to audio/video and send .tourl, or configure DEFAULT_AUDIO_URL / DEFAULT_VIDEO_URL.';
             const reason = `Incoming ${mediaType} call answered, but playback media is unavailable. ${hint} ${errors.join(' | ')}`;
             console.log('⚠️', reason);
             try { await sock.sendMessage(from, { text: `${texts.fail}\n${reason}\n\n${texts.footer}` }); } catch {}
@@ -1116,7 +1116,7 @@ async function waitForVoip() {
         if (voipInitPromise) { try { await Promise.race([voipInitPromise, sleep(1000)]); } catch {} }
         else await sleep(500);
     }
-    if (!VOIP) throw new Error('Voip initialize වුණේ නැහැ. Logs වල "Voip setup error" හෝ "Voip listening" පරීක්ෂා කරන්න.');
+    if (!VOIP) throw new Error('VoIP did not initialize. Check the logs for "Voip setup error" or "Voip listening".');
     return VOIP;
 }
 
@@ -1129,11 +1129,11 @@ async function resolveDialMedia(kind, url) {
         if (configured) { source = configured; sourceLabel = 'config.js media URL'; }
         else {
             const latest = getLatestCallMedia();
-            if (!latest?.file) throw new Error(`config.js හි ${kind === 'video' ? 'videoUrl' : 'audioUrl'} එකක් හෝ .tourl media එකක් අවශ්‍යයි.`);
+            if (!latest?.file) throw new Error(`Set ${kind === 'video' ? 'videoUrl' : 'audioUrl'} in config.js or save .tourl media.`);
             source = latest.file; sourceLabel = 'latest .tourl local media';
         }
     }
-    if (!isHttpUrl(source) && !fs.existsSync(source)) throw new Error('Media source එක හමු වුණේ නැහැ. නැවත .tourl යවන්න.');
+    if (!isHttpUrl(source) && !fs.existsSync(source)) throw new Error('Media source not found. Send .tourl again.');
     console.log('[MEDIA] Source:', sourceLabel);
     const prepared = await prepareMedia(source, kind === 'video');
     const size = fs.statSync(prepared.file).size;
@@ -1207,7 +1207,7 @@ async function handleDial(sock, m, jid, kind, rawArgs, reply) {
     const numbers = [...new Set([...numberPart.matchAll(/\+?\d[\d\s-]{6,17}\d/g)].map(x => clean(x[0])))];
     const residue = numberPart.replace(/[()+\s,;\d-]/g, '');
     if (residue || numbers.length < 1 || numbers.length > MAX_CONCURRENT_CALLS || numbers.some(n => n.length < 8 || n.length > 15)) {
-        await reply(`❌ Number format එක වැරදියි. 1 සිට ${MAX_CONCURRENT_CALLS} දක්වා numbers දෙන්න.
+        await reply(`❌ Wrong number format. Give 1 to ${MAX_CONCURRENT_CALLS} numbers.
 
 *Examples:*
 ${prefix}${cmd} 94771234567
@@ -1219,7 +1219,7 @@ ${texts.footer}`);
     }
     const latest = getLatestCallMedia();
     const configuredDefault = kind === 'video' ? VIDEO_URL : AUDIO_URL;
-    if (!url && !configuredDefault && !latest?.file) return reply(`❌ config.js හි ${kind === 'video' ? 'videoUrl' : 'audioUrl'} එකක් සකසන්න, link එකක් දෙන්න, හෝ .tourl media එකක් save කරන්න.`);
+    if (!url && !configuredDefault && !latest?.file) return reply(`❌ Set ${kind === 'video' ? 'videoUrl' : 'audioUrl'} in config.js, give a link, or save .tourl media.`);
 
     // Send ONE status message and edit it as the batch progresses.
     // This avoids flooding the chat with one WhatsApp message per target.
@@ -1766,7 +1766,7 @@ async function start() {
     sock.ev.on('messaging-history.set', ({ contacts = [] } = {}) => addStatusContacts(contacts));
 
 
-    // Session නැත්නම් config.js එකේ number එකට pair code එක logs වල පෙන්වනවා
+    // If there is no session, the pair code for the config.js number is shown in the logs
     if (!sock.authState.creds.registered && !pairRequested) {
         pairRequested = true;
         if (process.env.GITHUB_ACTIONS) {
@@ -1952,11 +1952,11 @@ async function start() {
                 console.log(`${SESSION_LABEL} ⛔ WhatsApp reports this session is active elsewhere (440 connectionReplaced). Credentials are preserved; stop the other runner/device before restarting.`);
                 process.exit(78);
             }
-            // pair කරන්න කලින් code එක expire වුණොත් අලුත් එකක් (උපරිම ${MAX_PAIR_CODES} වතාවක්)
+            // if the code expires before pairing, a new one (max ${MAX_PAIR_CODES} times)
             if (!sock.authState.creds.registered) {
                 pairRequested = false;
                 if (pairAttempts >= MAX_PAIR_CODES) {
-                    console.log('❌ Pair code ' + MAX_PAIR_CODES + ' වතාවක් expire වුණා. Bot එක restart කරලා නැවත try කරන්න.');
+                    console.log('❌ Pair code expired ' + MAX_PAIR_CODES + ' times. Restart the bot and try again.');
                     process.exit(1);
                 }
             }
@@ -1983,8 +1983,8 @@ console.log(`🚀 ${config.botName} v${config.version}`);
 
 if (!MONGODB_URI) {
     console.log(config.sessionId
-        ? 'ℹ️ MONGODB_URI නෑ - config sessionId එකෙන් පමණක් login වෙනවා.'
-        : '⚠️ MONGODB_URI නෑ - session save වෙන්නේ නෑ (restart වුණාම නැවත pair කරන්න වෙයි). config.js එකේ mongodbUri දාන්න.');
+        ? 'ℹ️ No MONGODB_URI - logging in with the config sessionId only.'
+        : '⚠️ No MONGODB_URI - the session will not be saved (you will need to pair again after restart). Set mongodbUri in config.js.');
 } else {
     try {
         await mongoose.connect(MONGODB_URI);
@@ -1996,14 +1996,14 @@ if (!MONGODB_URI) {
 }
 
 if (NUMBER.length < 8) {
-    console.log('❌ config.js එකේ number එක දාන්න (country code එක්ක, "+" නැතුව).');
+    console.log('❌ Set the number in config.js (with country code, without "+").');
     process.exit(1);
 }
 
 // Login order:
-//  1) config.js sessionId (අලුත් එකක් නම්) → කෙලින්ම ඒකෙන් connect
-//  2) MongoDB එකේ save කරපු session
-//  3) pair code (logs වල)
+//  1) config.js sessionId (if new) → connect with it directly
+//  2) session saved in MongoDB
+//  3) pair code (in logs)
 const wantedSrc = sessionHash(config.sessionId);
 const saved = await getSavedSession();
 let haveSession = false;

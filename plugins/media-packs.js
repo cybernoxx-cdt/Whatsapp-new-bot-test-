@@ -55,12 +55,12 @@ async function readStream(stream) {
   try {
     for await (const chunk of stream) {
       size += chunk.length;
-      if (size > 150 * 1024 * 1024) throw new Error('Media file එක 150 MB limit එක ඉක්මවා ඇත.');
+      if (size > 150 * 1024 * 1024) throw new Error('The media file exceeds the 150 MB limit.');
       if (!out.write(chunk)) await new Promise(r => out.once('drain', r));
     }
     await new Promise((res, rej) => { out.end(res); out.on('error', rej); });
     const buffer = fs.readFileSync(tmp);
-    if (!buffer.length) throw new Error('WhatsApp media download එක හිස්.');
+    if (!buffer.length) throw new Error('WhatsApp media download is empty.');
     return buffer;
   } finally {
     try { fs.rmSync(tmp, { force: true }); } catch {}
@@ -69,7 +69,7 @@ async function readStream(stream) {
 
 async function downloadMedia(found) {
   if (!found.node?.url && !found.node?.directPath) {
-    throw new Error('Quoted media එකේ WhatsApp download path එක නැහැ. Senderගෙන් media එක නැවත normal media එකක් ලෙස එවන්න කියන්න.');
+    throw new Error('The quoted media has no WhatsApp download path. Ask the sender to send it again as normal media.');
   }
   return readStream(await downloadContentFromMessage(found.node, found.type));
 }
@@ -81,9 +81,9 @@ export default {
   desc: 'Prepare latest local audio/video media for .acall and .vcall',
   async run(ctx) {
     // View Once media must never be saved as reusable call media (C5).
-    if (containsViewOnce(ctx.m.message)) return ctx.reply('🔒 View Once media සඳහා .tourl save කිරීම support කරන්නේ නැහැ. Senderගෙන් normal media එකක් ලෙස නැවත share කරන්න කියන්න.');
+    if (containsViewOnce(ctx.m.message)) return ctx.reply('🔒 .tourl save is not supported for View Once media. Ask the sender to share it again as normal media.');
     const found = findMedia(ctx);
-    if (!found) return ctx.reply('Audio/video එකකට reply කරලා .tourl යවන්න. Image files call media ලෙස භාවිතා කරන්න බැහැ.');
+    if (!found) return ctx.reply('Reply to audio/video and send .tourl. Image files cannot be used as call media.');
 
     try {
       const buffer = await downloadMedia(found);
@@ -95,11 +95,11 @@ export default {
         `✅ *Call media ready*\n\n` +
         `📁 Type: ${found.type.toUpperCase()}\n` +
         `📦 Size: ${sizeMb} MB\n` +
-        `🔒 Saved locally for this bot runtime — DNUZ public URL එකක් අවශ්‍ය නැහැ.\n\n` +
+        `🔒 Saved locally for this bot runtime — no DNUZ public URL needed.\n\n` +
         `Use:\n` +
         `▫️ .acall 94771234567\n` +
-        `▫️ .vcall 94771234567 (video file එකක් නම්)\n\n` +
-        `අලුත් media එකක් .tourl කළාම latest media එක replace වෙනවා.`
+        `▫️ .vcall 94771234567 (if it is a video file)\n\n` +
+        `Saving new media with .tourl replaces the latest media.`
       );
     } catch (error) {
       return ctx.reply('⚠️ .tourl media download failed: ' + (error?.message || 'unknown error'));

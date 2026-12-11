@@ -75,10 +75,10 @@ async function checkNumber(raw) {
             json = await res.json().catch(() => null);
         } catch (e) {
             const code = e?.cause?.code || e?.cause?.message || e?.message || 'network error';
-            out.detail = `Network: ${code} (server එකෙන් v.whatsapp.net වෙත access නැතිවෙන්න පුළුවන්)`;
+            out.detail = `Network: ${code} (the server may not be able to reach v.whatsapp.net)`;
             return out;
         }
-        if (!json) { out.detail = `HTTP ${res.status}, JSON නැති response එකක්`; continue; }
+        if (!json) { out.detail = `HTTP ${res.status}, response was not JSON`; continue; }
 
         if (json.reason === 'old_version') { out.detail = 'old_version'; continue; } // try next user-agent
 
@@ -107,11 +107,11 @@ async function checkNumber(raw) {
 }
 
 const STATUS_TEXT = {
-    active: '🟢 Active (ban නෑ)',
+    active: '🟢 Active (not banned)',
     banned: '🔴 BANNED',
-    blocked: '🟠 Official WhatsApp අවශ්‍යයි',
-    rate_limited: '🟡 Rate limited – විනාඩි කීපයකින් try කරන්න',
-    error: '⚪ Check කරන්න බැරි වුණා',
+    blocked: '🟠 Official WhatsApp required',
+    rate_limited: '🟡 Rate limited – try again in a few minutes',
+    error: '⚪ Could not check',
 };
 
 function format(r) {
@@ -139,8 +139,8 @@ export default {
         )];
         if (Date.now() - lastCheckAt < CHECK_COOLDOWN_MS) return reply(`⏳ *.check* is rate-limited. Please wait ${Math.ceil((CHECK_COOLDOWN_MS - (Date.now() - lastCheckAt)) / 1000)}s before the next check — this endpoint is an unofficial WhatsApp registration endpoint and heavy use risks rate-limiting the bot's IP.`);
         lastCheckAt = Date.now();
-        if (!numbers.length) return reply(`🔍 *Ban Check*\n\n\`${prefix}check 94771234567\`\n\`${prefix}check 94771234567,94777654321\`\n\nCountry code එක්ක, "+" නැතුව දෙන්න.`);
-        if (numbers.length > MAX_NUMBERS) return reply(`❌ එකවර උපරිම numbers ${MAX_NUMBERS} යි.`);
+        if (!numbers.length) return reply(`🔍 *Ban Check*\n\n\`${prefix}check 94771234567\`\n\`${prefix}check 94771234567,94777654321\`\n\nGive the number with country code, without "+".`);
+        if (numbers.length > MAX_NUMBERS) return reply(`❌ Maximum ${MAX_NUMBERS} numbers at a time.`);
 
         await reply(`🔍 Checking ${numbers.length} number${numbers.length > 1 ? 's' : ''}...`);
         const out = [];

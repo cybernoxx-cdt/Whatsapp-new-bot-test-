@@ -76,7 +76,7 @@ export default {
     if (!context?.quotedMessage) {
       return reply(
         '📤 *Forward Usage*\n\n' +
-        'Forward කරන්න ඕන message එකට reply කරලා command එක යවන්න.\n\n' +
+        'Reply to the message you want to forward and send the command.\n\n' +
         '• Current chat: *.forward*\n' +
         '• Single JID: *.fw 947XXXXXXXXX*\n' +
         '• Group JID: *.fo 120363...@g.us*\n' +
@@ -86,7 +86,7 @@ export default {
 
     const rawTargets = Array.isArray(args) ? args.join(' ') : String(args || '');
     const targets = parseTargets(rawTargets, jid);
-    if (!targets.length) return reply('❌ Valid phone number/JID එකක් දෙන්න.');
+    if (!targets.length) return reply('❌ Give a valid phone number/JID.');
     if (targets.length > 1 && targets.length === 20 && rawTargets.split(',').length > 20) {
       // Explicitly cap fan-out to avoid accidental mass forwarding.
     }
@@ -97,7 +97,7 @@ export default {
       quoted = unwrap(quoted);
       let clone = stripNulls(JSON.parse(JSON.stringify(quoted)));
       let type = Object.keys(clone || {}).find(key => clone[key] !== undefined && clone[key] !== null);
-      if (!type) throw new Error('Quoted message type එක හඳුනාගන්න බැරි වුණා.');
+      if (!type) throw new Error('Could not identify the quoted message type.');
 
       if (type === 'conversation') {
         clone = { extendedTextMessage: { text: String(clone.conversation || '') } };

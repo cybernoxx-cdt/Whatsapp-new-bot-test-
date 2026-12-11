@@ -39,8 +39,8 @@ export default {
                 '`' + prefix + 'privacy groups all|contacts|contact_blacklist`\n\n' +
                 '*Spam reporting*\n' +
                 '`' + prefix + 'privacy report 94771234567 spam|inappropriate|offensive`\n\n' +
-                'Spam report command එක භාවිතා කරන්නේ ඔබ තෝරාගත් number එකට පමණි. ' +
-                'Block කිරීම හෝ chat delete කිරීම මෙහිදී ස්වයංක්‍රීයව සිදු නොවේ.\n\n' +
+                'The spam report command is used only for the number you choose. ' +
+                'No blocking or chat deletion happens automatically here.\n\n' +
                 config.texts.footer
             );
         }

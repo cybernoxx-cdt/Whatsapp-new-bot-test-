@@ -79,7 +79,7 @@ function findMediaUrl(payload) {
 }
 
 async function api(endpoint, params) {
-  if (!API_KEY) throw new Error('SHAGGY_API_KEY GitHub Actions Secret එක configure කරලා නැහැ.');
+  if (!API_KEY) throw new Error('The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
   const url = new URL(API_BASE + '/' + endpoint);
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
   url.searchParams.set('api_key', API_KEY);
@@ -93,14 +93,14 @@ async function api(endpoint, params) {
   if (type.includes('json') || type.includes('text/plain')) {
     const raw = await response.text();
     let data;
-    try { data = JSON.parse(raw); } catch { throw new Error('API එකෙන් valid JSON response එකක් ලැබුණේ නැහැ.'); }
+    try { data = JSON.parse(raw); } catch { throw new Error('The API did not return a valid JSON response.'); }
     if (data?.success === false || data?.result?.success === false || data?.status === false) {
       throw new Error(clean(data.message || data.error || data.result?.message || 'API request failed', 220));
     }
     return { data, buffer: null, type };
   }
   const buffer = Buffer.from(await response.arrayBuffer());
-  if (!buffer.length || buffer.length > MAX_BYTES) throw new Error('API media size limit එක ඉක්මවා ඇත.');
+  if (!buffer.length || buffer.length > MAX_BYTES) throw new Error('The API media exceeds the size limit.');
   return { data: null, buffer, type };
 }
 
@@ -108,7 +108,7 @@ async function downloadMedia(source, kind) {
   const result = await api(kind === 'audio' ? 'mp3' : 'mp4', { url: source });
   if (result.buffer) return result;
   const link = findMediaUrl(result.data);
-  if (!link) throw new Error('API response එකේ media download URL එක හමු වුණේ නැහැ.');
+  if (!link) throw new Error('No media download URL found in the API response.');
   const response = await fetch(link, {
     headers: { accept: kind === 'audio' ? 'audio/*,application/octet-stream,*/*' : 'video/mp4,application/octet-stream,*/*',
       'user-agent': 'Mozilla/5.0 ZeroMD/1.0' },
@@ -287,7 +287,7 @@ export default {
       '🎬 *ZERO MD YOUTUBE*\n\nSearch: ' + ctx.prefix + 'yt <song or video name>\n' +
       'URL: ' + ctx.prefix + 'yt https://youtu.be/VIDEO_ID'
     );
-    if (!API_KEY) return ctx.reply('⚠️ SHAGGY_API_KEY GitHub Actions Secret එක configure කරලා නැහැ.');
+    if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
     const direct = youtubeUrl(input);
     if (direct) {
       const s = setSession(ctx, { stage: 'kind', source: direct, title: 'YouTube Media', channel: '', thumbnail: youtubeThumbnail(direct) });

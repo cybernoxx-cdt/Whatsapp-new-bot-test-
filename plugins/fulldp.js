@@ -23,7 +23,7 @@ export default {
             // Owner-only check is also enforced by the central command handler.
             if (!isOwner && !m.key?.fromMe) {
                 return await sock.sendMessage(jid, {
-                    text: '🔒 මේ command එක owner ට විතරයි.',
+                    text: '🔒 This command is for the owner only.',
                 }, { quoted: m });
             }
 

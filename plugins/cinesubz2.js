@@ -53,7 +53,7 @@ async function prompt(c, text) {
 
 async function api(endpoint, params = {}, { keyRequired = true, timeout = 60000 } = {}) {
   if (keyRequired && !API_KEY) {
-    throw new Error('CINESUBZ_API_KEY GitHub Secret එක configure කරලා නැහැ. GitHub → Settings → Secrets and variables → Actions වෙත යන්න.');
+    throw new Error('The CINESUBZ_API_KEY GitHub Secret is not configured. Go to GitHub → Settings → Secrets and variables → Actions.');
   }
   const url = new URL(BASE + endpoint);
   for (const [key, value] of Object.entries(params)) {
@@ -67,7 +67,7 @@ async function api(endpoint, params = {}, { keyRequired = true, timeout = 60000 
       response = await fetch(url, { headers, signal: AbortSignal.timeout(timeout), redirect: 'follow' });
     } catch (error) {
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timed? ?out|abort/i.test(error?.message || '')) {
-        throw new Error('CineSubz API timeout (' + Math.round(timeout / 1000) + 's) at ' + endpoint + '. API server එක ප්‍රමාදයි; ටිකකින් නැවත try කරන්න.');
+        throw new Error('CineSubz API timeout (' + Math.round(timeout / 1000) + 's) at ' + endpoint + '. The API server is slow; try again shortly.');
       }
       throw error;
     }
@@ -76,7 +76,7 @@ async function api(endpoint, params = {}, { keyRequired = true, timeout = 60000 
   }
   const raw = await response.text();
   let body;
-  try { body = JSON.parse(raw); } catch { throw new Error('CineSubz API valid JSON response එකක් ලබාදුන්නේ නැහැ (HTTP ' + response.status + ').'); }
+  try { body = JSON.parse(raw); } catch { throw new Error('The CineSubz API did not return a valid JSON response (HTTP ' + response.status + ').'); }
   if (!response.ok || body?.success === false || body?.status === false || body?.error) {
     const message = body?.message || body?.error?.message || body?.error || 'API request failed';
     throw new Error(clean(message, 220) + ' (HTTP ' + response.status + ')');
@@ -272,7 +272,7 @@ async function search(c, query, filter = 'all', page = 1) {
   const endpoint = filter === 'movies' ? '/api/movies' : filter === 'tvshows' ? '/api/tvshows' : filter.startsWith('genre:') ? '/api/genre/' + encodeURIComponent(filter.slice(6)) : '/api/search';
   const body = await api(endpoint, params), { movies, shows } = searchRecords(rootData(body));
   const items = [...movies, ...shows].slice(0, 10);
-  if (!items.length) return say(c, '*😕 Results නැහැ. වෙනත් search එකක් උත්සාහ කරන්න.*');
+  if (!items.length) return say(c, '*😕 No results. Try another search.*');
   setSession(c, { mode: 'results', items });
   const labels = items.map((item, index) => (index + 1) + '. ' + (item.kind === 'tv' ? '📺 ' : '🎬 ') + item.title);
   const visibleMovies = items.filter(item => item.kind === 'movie'), visibleShows = items.filter(item => item.kind === 'tv');
@@ -333,7 +333,7 @@ async function openDetails(c, item) {
   if (current && sent?.key?.id) sessions.set(sessionKey(c), { ...current, promptId: sent.key.id, at: Date.now() });
   if (item.kind === 'tv') {
     const seasons = seasonRecords(data);
-    if (!seasons.length) return say(c, '*❌ මේ series එකේ seasons/episodes API response එකේ නැහැ.*');
+    if (!seasons.length) return say(c, '*❌ This series has no seasons/episodes in the API response.*');
     setSession(c, { mode: 'tv', title, seasons, choices: seasons });
     const currentTv = getSession(c);
     const rows = seasons.slice(0, 10).map((season, index) => ({ id: 'cz2:' + currentTv.id + ':' + (index + 1), title: 'Season ' + clean(season.number, 8), description: season.episodes.length + ' Episodes' }));
@@ -353,14 +353,14 @@ async function episodeQualities(c, episode, title) {
       catch (error) { console.error('[CINESUBZ2 EPISODE QUALITY]', endpoint, clean(error.message, 140)); }
     }
   }
-  if (!qualities.length) return say(c, '*❌ Episode එකට qualities නැහැ.*');
+  if (!qualities.length) return say(c, '*❌ No qualities for this episode.*');
   setSession(c, { mode: 'qualities', title: title + ' — S' + (episode.seasonNumber || '') + 'E' + episode.number, sourceUrl: episode.url, qualities: qualities.slice(0, 10) });
   return promptWithButtons(c, qualityMenu(episode.title, qualities), qualities.slice(0, 10).map(q => '🎥 ' + q.quality + ' — ' + (q.size || 'File size unavailable')), [], { buttonText: 'Select Quality', sectionTitle: 'Download Options' });
 }
 async function resolveSelected(c, session, selected) {
   const quality = selected.quality || qualityName(selected);
   const source = selected.url || session.sourceUrl;
-  if (!source) throw new Error('Quality source URL එක හමු වුණේ නැහැ.');
+  if (!source) throw new Error('Quality source URL not found.');
   // Use the selected quality exactly; never silently fall back to a lower resolution.
   const params = { url: source, quality };
   let body = await api('/api/player-resolve', params);
@@ -379,11 +379,11 @@ async function resolveSelected(c, session, selected) {
     body = await api('/api/download', { url: source });
     direct = directUrlFrom(rootData(body));
   }
-  if (!direct) throw new Error('Selected quality ' + quality + ' එකට direct MP4 link එක API එකෙන් ලැබුණේ නැහැ.');
+  if (!direct) throw new Error('The API did not return a direct MP4 link for the selected quality ' + quality + '.');
   return { url: direct, quality, size: selected.size || sizeOf(selected), name: clean(session.title || 'CineSubz Video', 100) };
 }
 async function sendSelected(c, session, selected) {
-  await say(c, '⏳ *' + bold(session.title) + '*\n🎥 Quality: ' + bold(selected.quality) + '\n🔗 Direct MP4 link එක resolve කරනවා…');
+  await say(c, '⏳ *' + bold(session.title) + '*\n🎥 Quality: ' + bold(selected.quality) + '\n🔗 Resolving direct MP4 link…');
   const media = await resolveSelected(c, session, selected);
   const fileName = clean(media.name, 90).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
   const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) +
@@ -405,9 +405,9 @@ async function prepareSeason(c, session, season) {
       console.error('[CINESUBZ2 EPISODE]', clean(error.message, 160));
     }
   }
-  if (!prepared.length) return say(c, '*❌ Season එකේ download qualities හමු වුණේ නැහැ.*');
+  if (!prepared.length) return say(c, '*❌ No download qualities found for this season.*');
   const common = prepared[0].qualities.filter(q => prepared.every(entry => entry.qualities.some(other => qualityKey(other) === qualityKey(q))));
-  if (!common.length) return say(c, '*❌ සියලුම episodes වලට පොදු quality එකක් නැහැ.*');
+  if (!common.length) return say(c, '*❌ No common quality for all episodes.*');
   setSession(c, { mode: 'bulk', title: session.title, season, prepared, qualities: common });
   return promptWithButtons(c, qualityMenu(session.title + ' — Season ' + season.number, common), common.slice(0, 10).map(q => '🎥 ' + q.quality + ' — ' + (q.size || 'File size unavailable')), [], { buttonText: 'Select Quality', sectionTitle: 'Download Options' });
 }
@@ -609,7 +609,7 @@ export default {
         const data = rootData(body);
         const { movies, shows } = searchRecords(data);
         const items = [...movies, ...shows];
-        if (!items.length) return say(c, '*Home endpoint එකෙන් browseable results හමු වුණේ නැහැ.*');
+        if (!items.length) return say(c, '*No browseable results from the home endpoint.*');
         setSession(c, { mode: 'results', items });
         return promptWithButtons(c, searchMenu('Trending / Home', movies, shows), items.slice(0, 10).map((item, index) => (index + 1) + '. ' + (item.kind === 'tv' ? '📺 ' : '🎬 ') + item.title), [], { image: '${banner}', buttonText: 'Select Title', sectionTitle: 'Trending / Home' });
       }

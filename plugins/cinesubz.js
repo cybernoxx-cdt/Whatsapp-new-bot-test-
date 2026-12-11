@@ -173,7 +173,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   return sent;
 }
 async function api(endpoint, params = {}) {
-  if (!KEY) throw new Error('MOCHI_API_KEY secret එක hosting environment secrets වල configure කරන්න.');
+  if (!KEY) throw new Error('Configure the MOCHI_API_KEY secret in the hosting environment secrets.');
   const url = new URL(BASE + '/' + endpoint);
   for (const [key, value] of Object.entries(params)) if (value != null && value !== '') url.searchParams.set(key, String(value));
   const response = await fetch(url, {
@@ -765,7 +765,7 @@ export default {
     const first = (parts[0] || '').toLowerCase();
     try {
       await react(c, '🔎');
-      if (!KEY) throw new Error('MOCHI_API_KEY secret එක hosting environment එකේ configure කරලා නැහැ.');
+      if (!KEY) throw new Error('The MOCHI_API_KEY secret is not configured in the hosting environment.');
       if (!raw || first === 'help') {
         return say(c, '*🎬 CINESUBZ COMMANDS*\n\n*.cz Movie Name* — Search movies and TV series\n*.cz tv Series Name* — Search TV series\n*.cz movie Movie Name* — Search movies only\n\n📺 Select a season or episode by number\n🎥 Select quality by number\n📥 MP4 files are sent directly to WhatsApp\n\n*✦ GOD VOIP MD*');
       }

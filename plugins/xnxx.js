@@ -40,7 +40,7 @@ async function react(c, emoji) {
   try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
 }
 async function api(endpoint, params) {
-  if (!API_KEY) throw new Error('SASA_DEV_API_KEY runtime secret එක configure කරලා නැහැ.');
+  if (!API_KEY) throw new Error('The SASA_DEV_API_KEY runtime secret is not configured.');
   const url = new URL(endpoint, API_BASE);
   url.searchParams.set('apikey', API_KEY);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
@@ -52,12 +52,12 @@ async function api(endpoint, params) {
   const raw = await response.text();
   let body;
   try { body = JSON.parse(raw); }
-  catch { throw new Error('API JSON response එකක් ලබාදුන්නේ නැහැ (HTTP ' + response.status + ').'); }
+  catch { throw new Error('The API did not return a JSON response (HTTP ' + response.status + ').'); }
   if (!response.ok || body?.status === false || body?.success === false || body?.error) {
     throw new Error(clean(body?.message || body?.error || 'API HTTP ' + response.status, 220));
   }
   if (body?.status !== true && body?.success !== true) {
-    throw new Error('API response status එක true නොවේ.');
+    throw new Error('The API response status is not true.');
   }
   return body;
 }
@@ -139,7 +139,7 @@ function safeXnxxPage(value) {
 }
 async function downloadMedia(url) {
   const safe = safeHttps(url);
-  if (!safe) throw new Error('Download URL එක valid HTTPS link එකක් නොවේ.');
+  if (!safe) throw new Error('The download URL is not a valid HTTPS link.');
   // low/high may point directly to a CDN; saveLow/saveHigh start on SASA DEV and redirect to a media host.
   // Accept HTTPS URLs from the API response and follow HTTPS redirects instead of requiring one hostname.
   const response = await fetch(safe, {
@@ -152,23 +152,23 @@ async function downloadMedia(url) {
   if (finalUrl.protocol !== 'https:') throw new Error('Unsafe media redirect rejected.');
   const type = (response.headers.get('content-type') || '').toLowerCase();
   if (type.includes('text/html') || type.includes('application/json')) {
-    throw new Error('Save URL එකෙන් video file එක වෙනුවට webpage/API response එකක් ලැබුණා.');
+    throw new Error('The save URL returned a webpage/API response instead of a video file.');
   }
   const declared = Number(response.headers.get('content-length') || 0);
-  if (declared > MAX_MEDIA_BYTES) throw new Error('File එක 180 MB limit එක ඉක්මවයි. Direct save link එක භාවිත කරන්න.');
-  if (!response.body) throw new Error('Media response body එක හිස්.');
+  if (declared > MAX_MEDIA_BYTES) throw new Error('The file exceeds the 180 MB limit. Use the direct save link.');
+  if (!response.body) throw new Error('The media response body is empty.');
   const chunks = [];
   let total = 0;
   for await (const chunk of response.body) {
     const part = Buffer.from(chunk);
     total += part.length;
-    if (total > MAX_MEDIA_BYTES) throw new Error('File එක 180 MB limit එක ඉක්මවයි. Direct save link එක භාවිත කරන්න.');
+    if (total > MAX_MEDIA_BYTES) throw new Error('The file exceeds the 180 MB limit. Use the direct save link.');
     chunks.push(part);
   }
-  if (!total) throw new Error('Downloaded media file එක හිස්.');
+  if (!total) throw new Error('The downloaded media file is empty.');
   const buffer = Buffer.concat(chunks, total);
   const isMp4 = buffer.length >= 8 && buffer.toString('ascii', 4, 8) === 'ftyp';
-  if (!isMp4 && !type.includes('video/')) throw new Error('Server එකෙන් valid video media එකක් ලැබුණේ නැහැ.');
+  if (!isMp4 && !type.includes('video/')) throw new Error('The server did not return valid video media.');
   return { buffer, size: total };
 }
 async function deliver(c, session, option, format) {
@@ -201,7 +201,7 @@ export default {
       return say(c, '🔞 *18+ access confirmed for this chat for 15 minutes.*\nUse: ' + c.prefix + 'xnxx <search query>');
     }
     if (!get(ageAccepted, key)) {
-      return say(c, '🔞 *18+ CONTENT GATE*\n\nමෙම command එක වැඩිහිටියන් සඳහා පමණයි. ඔබ වයස අවුරුදු 18 හෝ ඊට වැඩි නම් පමණක්:\n\n' + c.prefix + 'xnxx 18+\n\nConfirmation එක chat එකට පමණක් විනාඩි 15ක් වලංගුයි.');
+      return say(c, '🔞 *18+ CONTENT GATE*\n\nThis command is for adults only. Only if you are 18 or older:\n\n' + c.prefix + 'xnxx 18+\n\nConfirmation is valid for this chat only, for 15 minutes.');
     }
     if (!query) return say(c, '🔎 *XNXX SEARCH*\n\nUsage: ' + c.prefix + 'xnxx <query>\n\n> 🔞 18+ only • GOD VOIP MD');
 
@@ -209,7 +209,7 @@ export default {
       await say(c, '🔎 *XNXX Search*\nSearching: ' + query);
       const body = await api('/api/adult/xnxx/search', { q: query });
       const results = parseSearch(body);
-      if (!results.length) return say(c, '😕 Search results හමු වුණේ නැහැ.');
+      if (!results.length) return say(c, '😕 No search results found.');
       save(sessions, key, { mode: 'results', results, query });
       const session = get(sessions, key);
       const rows = results.map((item, i) => ({
@@ -217,7 +217,7 @@ export default {
         description: item.meta || 'Select this result'
       }));
       const text = '╭━━〔 🔞 XNXX SEARCH 〕━━╮\n\n🔎 *Query:* ' + query +
-        '\n📦 *Results:* ' + results.length + '\n\nNative menu එකෙන් video එක select කරන්න.\n⏳ Expires in 15 minutes\n\n> ✦ GOD VOIP MD';
+        '\n📦 *Results:* ' + results.length + '\n\nSelect a video from the native menu.\n⏳ Expires in 15 minutes\n\n> ✦ GOD VOIP MD';
       await sendNative(c, text, session, rows, 'SEARCH RESULTS', 'Select Video');
     } catch (error) {
       console.error('[XNXX] Search:', error?.message || error);
@@ -238,7 +238,7 @@ export default {
       const page = safeXnxxPage(value);
       if (!page) {
         if (/^https?:\/\//i.test(value)) {
-          await say(c, '❌ XNXX page URL එකක් පමණක් ලබාදෙන්න.');
+          await say(c, '❌ Give an XNXX page URL only.');
           return true;
         }
         return false;
@@ -249,7 +249,7 @@ export default {
       try {
         const body = await api('/api/adult/xnxx/download', { url: page });
         const options = parseDownloads(body);
-        if (!options.length) return say(c, '❌ API එකෙන් low/high හෝ saveLow/saveHigh links ලැබුණේ නැහැ.');
+        if (!options.length) return say(c, '❌ The API did not return low/high or saveLow/saveHigh links.');
         save(sessions, key, { mode: 'formats', title: session.title, options });
         const current = get(sessions, key);
         const rows = [];
@@ -257,7 +257,7 @@ export default {
           rows.push({ title: option.label + ' • Video', description: 'Send as playable WhatsApp video' });
           rows.push({ title: option.label + ' • Document', description: 'Send as MP4 file attachment' });
         }
-        return sendNative(c, '╭━━〔 🎬 XNXX DOWNLOAD 〕━━╮\n\n*' + clean(session.title, 140) + '*\n\nQuality එක සහ delivery format එක තෝරන්න.', current, rows, 'QUALITY & FORMAT', 'Choose Format');
+        return sendNative(c, '╭━━〔 🎬 XNXX DOWNLOAD 〕━━╮\n\n*' + clean(session.title, 140) + '*\n\nChoose the quality and delivery format.', current, rows, 'QUALITY & FORMAT', 'Choose Format');
       } catch (error) {
         console.error('[XNXX] Resolve:', error?.message || error);
         await say(c, '❌ Download resolve failed: ' + clean(error?.message || 'Unknown error', 220));
@@ -277,14 +277,14 @@ export default {
         if (!item) { await say(c, '❌ Invalid result selection.'); return true; }
         if (!item.url) {
           save(sessions, key, { mode: 'await_url', title: item.title, query: session.query });
-          await say(c, '⚠️ Search API එක මේ result එකට URL එකක් ලබාදුන්නේ නැහැ.\n\n*' + clean(item.title, 140) + '*\n\nමෙම video එකේ public XNXX page URL එක reply කරන්න. එවිට download API එකෙන් qualities resolve කරනවා.');
+          await say(c, '⚠️ The search API did not return a URL for this result.\n\n*' + clean(item.title, 140) + '*\n\nReply with the public XNXX page URL of this video. The download API will then resolve the qualities.');
           return true;
         }
         const page = safeXnxxPage(item.url);
-        if (!page) { await say(c, '❌ Search result එකේ valid XNXX page URL එකක් නැහැ.'); return true; }
+        if (!page) { await say(c, '❌ The search result has no valid XNXX page URL.'); return true; }
         const body = await api('/api/adult/xnxx/download', { url: page });
         const options = parseDownloads(body);
-        if (!options.length) { await say(c, '❌ API එකෙන් download options ලැබුණේ නැහැ.'); return true; }
+        if (!options.length) { await say(c, '❌ The API did not return download options.'); return true; }
         save(sessions, key, { mode: 'formats', title: item.title, options });
         const current = get(sessions, key);
         const rows = [];
@@ -292,7 +292,7 @@ export default {
           rows.push({ title: option.label + ' • Video', description: 'Send as playable WhatsApp video' });
           rows.push({ title: option.label + ' • Document', description: 'Send as MP4 file attachment' });
         }
-        await sendNative(c, '╭━━〔 🎬 XNXX DOWNLOAD 〕━━╮\n\n*' + clean(item.title, 140) + '*\n\nQuality එක සහ delivery format එක තෝරන්න.', current, rows, 'QUALITY & FORMAT', 'Choose Format');
+        await sendNative(c, '╭━━〔 🎬 XNXX DOWNLOAD 〕━━╮\n\n*' + clean(item.title, 140) + '*\n\nChoose the quality and delivery format.', current, rows, 'QUALITY & FORMAT', 'Choose Format');
         return true;
       }
       if (session.mode === 'formats') {

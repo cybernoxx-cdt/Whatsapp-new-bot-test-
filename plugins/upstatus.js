@@ -35,16 +35,16 @@ function getMedia(message) {
   return null;
 }
 async function download(node, type) {
-  if (!node?.url && !node?.directPath) throw new Error('Media download path එක හමු වුණේ නැහැ.');
+  if (!node?.url && !node?.directPath) throw new Error('Media download path not found.');
   const stream = await downloadContentFromMessage(node, type);
   const chunks = []; let total = 0;
   for await (const part of stream) {
     total += part.length;
-    if (total > MAX_MEDIA_BYTES) throw new Error('Media file එක 100 MB සීමාව ඉක්මවා ඇත.');
+    if (total > MAX_MEDIA_BYTES) throw new Error('The media file exceeds the 100 MB limit.');
     chunks.push(Buffer.from(part));
   }
   const buffer = Buffer.concat(chunks);
-  if (!buffer.length) throw new Error('Media file එක හිස්.');
+  if (!buffer.length) throw new Error('The media file is empty.');
   return buffer;
 }
 function getViewers(sock) {
@@ -66,8 +66,8 @@ export default {
     if (!isOwner && !isSudo) return reply('❌ Owner only.');
     const context = getContext(m?.message);
     const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
-    if (!media) return reply('📤 *HD STATUS UPLOADER*\n\nPhoto/video එකකට reply කරලා title එකත් එක්ක command එක යවන්න.\n\nExamples:\n.upstatus My New Photo\n.upstatus Night Vibes 🌙\n\nImage/video files document විදිහට එව්වත් support කරනවා.');
-    if (media.type === 'document') return reply('❌ මේ document එක image/video එකක් නෙවෙයි. PDF හෝ වෙනත් document එකක් photo/video status එකක් විදිහට upload කරන්න බැහැ.');
+    if (!media) return reply('📤 *HD STATUS UPLOADER*\n\nReply to a photo/video and send the command with a title.\n\nExamples:\n.upstatus My New Photo\n.upstatus Night Vibes 🌙\n\nImage/video files sent as documents are also supported.');
+    if (media.type === 'document') return reply('❌ This document is not an image/video. A PDF or other document cannot be uploaded as a photo/video status.');
     const title = titleFrom(args);
     try {
       await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
