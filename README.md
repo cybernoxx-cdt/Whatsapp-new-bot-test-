@@ -1,16 +1,16 @@
 # ▱ ▰ 𝗭𝗈𝗋𝗈 𝗠𝖣 ▰ ▱
 
-> **Runtime:** Node.js 20 · Baileys fork `@dnuzi/baileys@0.1.3` (pinned — do not upgrade without re-testing call handling).
+> **Runtime:** Node.js 20 · Baileys fork `@dnuzi/baileys@0.1.6` (pinned — re-test call handling before changing versions).
 > **Call limit:** at most 10 concurrent calls (`MAX_CONCURRENT_CALLS`); the limit is a hard cap and cannot exceed 50.
 > **MongoDB:** `MONGODB_URI` is required for session persistence on GitHub Actions; without it the bot cannot save its session and will need re-pairing after every restart.
 > **Env:** copy `.env.example` to `.env` and fill in the required secrets — never commit real secrets.
 
-> **Runtime:** Node.js 20 · Baileys fork `@dnuzi/baileys@0.1.3` (pinned — do not upgrade without re-testing call handling).
+> **Runtime:** Node.js 20 · Baileys fork `@dnuzi/baileys@0.1.6` (pinned — re-test call handling before changing versions).
 > **Call limit:** at most 10 concurrent calls (`MAX_CONCURRENT_CALLS`); the limit is a hard cap and cannot exceed 50.
 > **MongoDB:** `MONGODB_URI` is required for session persistence on GitHub Actions; without it the bot cannot save its session and will need re-pairing after every restart.
 > **Env:** copy `.env.example` to `.env` and fill in the required secrets — never commit real secrets.
 
-> **Runtime:** Node.js 20 · Baileys fork `@dnuzi/baileys@0.1.3` (pinned — do not upgrade without re-testing call handling).
+> **Runtime:** Node.js 20 · Baileys fork `@dnuzi/baileys@0.1.6` (pinned — re-test call handling before changing versions).
 > **Call limit:** at most 10 concurrent calls (`MAX_CONCURRENT_CALLS`); the limit is a hard cap and cannot exceed 50.
 > **MongoDB:** `MONGODB_URI` is required for session persistence on GitHub Actions; without it the bot cannot save its session and will need re-pairing after every restart.
 > **Env:** copy `.env.example` to `.env` and fill in the required secrets — never commit real secrets.
@@ -76,7 +76,14 @@ Configure `config.voip.maxConcurrentCalls` in `config.js` (supported range: 1–
 
 ## Multi-session setup (GitHub Actions)
 
-The workflow supports up to 10 isolated WhatsApp accounts. Add each complete Baileys session export as an Actions secret named `SESSION_ID_1`, `SESSION_ID_2`, ... `SESSION_ID_10`. The legacy `SESSION_ID` secret is still supported as the first account when `SESSION_ID_1` is not set. Each account runs in its own Node.js process, auth directory, and MongoDB session key. Optional `BOT_NUMBER_2` ... `BOT_NUMBER_10` secrets set the pairing number for each account; otherwise the primary bot number is used. Existing sessions must be linked/registered already because pairing codes are not printed in Actions logs.
+The workflow supports up to 11 isolated WhatsApp accounts. `SESSION_ID` is slot 1; `SESSION_ID_1` is slot 2; `SESSION_ID_2` is slot 3, continuing through `SESSION_ID_10` for slot 11. Each account runs in its own Node.js process, auth directory, and MongoDB session key. Optional `BOT_NUMBER_2` ... `BOT_NUMBER_11` secrets set the number for each additional account; otherwise the primary bot number is used. Never put the same WhatsApp account in more than one slot. Existing sessions must be linked/registered already because pairing codes are not printed in Actions logs.
 
 The workflow logs the configured session count and each session's connection status. A missing session secret is skipped; a malformed session reports an error for that account.
 
+
+
+## Session reliability notes
+
+- Every Baileys Signal-key mutation is mirrored from the multi-file auth store into that session's own MongoDB record. Saving only on `creds.update` is insufficient because Signal keys also change while messages are received and sent.
+- Before opening a WhatsApp socket, each worker asks the supervisor to reserve the linked account identity. A second session export for an already-reserved WhatsApp account is blocked before it can create a competing socket.
+- A server-side WhatsApp logout or revoked session cannot be reversed by bot code. Stop other runners/devices using that account and link a fresh session only if WhatsApp confirms that the device was logged out.
