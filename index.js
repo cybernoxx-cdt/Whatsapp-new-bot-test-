@@ -937,7 +937,11 @@ async function restoreSession(st) {
 }
 
 async function saveSession() {
-    if (!dbOn() || saveInFlight) return;
+    if (!dbOn()) return;
+    if (saveInFlight) {
+        debouncedSave();
+        return;
+    }
     try {
         if (!fs.existsSync(SESSION_DIR)) return;
         const data = {};
@@ -1774,6 +1778,36 @@ async function start() {
     if (starting) return;
     starting = true;
     const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
+
+    // Reserve this WhatsApp identity with the multi-session supervisor BEFORE
+    // opening a socket. This prevents two different exports of the same account
+    // from racing each other and causing WhatsApp 401 stream conflicts.
+    const authIdentity = String(state.creds?.me?.id || state.creds?.me?.jid || '').trim();
+    if (authIdentity && typeof process.send === 'function') {
+        const accountFingerprint = crypto.createHash('sha256')
+            .update(authIdentity.split(':')[0].toLowerCase())
+            .digest('hex').slice(0, 16);
+        const approved = await new Promise(resolve => {
+            const timer = setTimeout(() => {
+                process.off('message', onMessage);
+                resolve(false);
+            }, 12000);
+            const onMessage = message => {
+                if (message?.type !== 'session-preflight-result') return;
+                clearTimeout(timer);
+                process.off('message', onMessage);
+                resolve(message.allowed === true);
+            };
+            process.on('message', onMessage);
+            process.send({ type: 'session-preflight', fingerprint: accountFingerprint });
+        });
+        if (!approved) {
+            console.error('AUTH_CONFLICT: duplicate or unapproved WhatsApp account identity; socket startup blocked.');
+            process.exit(78);
+        }
+        console.log(`${SESSION_LABEL} 🔐 Session identity preflight approved.`);
+    }
+
     // v0.1.6 ships the WhatsApp Web protocol sync. Keep a known-good
     // protocol fallback so a temporary version-endpoint outage cannot stop boot.
     const latestVersion = await fetchLatestBaileysVersion().catch(() => null);
@@ -1803,7 +1837,15 @@ async function start() {
         syncFullHistory: false,
         auth: {
             creds: state.creds,
-            keys: makeCacheableSignalKeyStore(state.keys, logger),
+            // Baileys' multi-file helper persists keys locally. Mirror every key
+            // mutation to MongoDB as well; creds.update alone is NOT sufficient.
+            keys: makeCacheableSignalKeyStore({
+                get: (...args) => state.keys.get(...args),
+                set: async data => {
+                    await state.keys.set(data);
+                    debouncedSave();
+                },
+            }, logger),
         },
     });
 
