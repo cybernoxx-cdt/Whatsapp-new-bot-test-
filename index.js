@@ -981,8 +981,13 @@ let lastSavedDigest = '';
 let lastSaveAt = 0;
 let lastSaveLogAt = 0;
 const debouncedSave = () => {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveSession, 15000);
+    // Use a bounded trailing throttle, not a pure debounce: continuous Signal
+    // key traffic must not postpone MongoDB persistence forever.
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+        saveTimer = null;
+        void saveSession();
+    }, 5000);
 };
 
 async function wipeSession() {
