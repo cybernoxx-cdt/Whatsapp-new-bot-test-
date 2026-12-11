@@ -90,20 +90,12 @@ export default {
             config.texts.footer,
         ].join('\n');
 
-        // Copy/open are cta buttons and ping/menu/owner are quick replies;
-        // mixing both kinds in one message renders as "unsupported", so
-        // they go in two cards: owner actions on the alive card, then the
-        // quick replies right below it.
-        const ownerButtons = [
+        const nativeFlow = [
             ...(number ? [{ text: '📋 Copy Owner Number', copy: `+${number}` }] : []),
             ...(waLink ? [{ text: '💬 Open WhatsApp', url: waLink }] : []),
-        ];
-        const quickButtons = [
             { text: '🏓 Ping Test', id: `${prefix}ping` },
             { text: '📜 Command Menu', id: `${prefix}menu` },
-            { text: '👑 Owner', id: `${prefix}owner` },
         ];
-        const nativeFlow = ownerButtons.length ? ownerButtons : quickButtons;
 
         let image;
         try {
@@ -124,17 +116,6 @@ export default {
                 text: caption,
                 nativeFlow,
             }, { quoted: m });
-        }
-
-        if (ownerButtons.length) {
-            try {
-                await sock.sendMessage(jid, {
-                    text: '👇 *Quick Actions*',
-                    nativeFlow: quickButtons,
-                }, { quoted: m });
-            } catch (error) {
-                console.warn('[ALIVE BUTTONS] Quick actions failed:', error?.message || error);
-            }
         }
 
         // Audio is an optional second message: its failure must not cancel the Alive card.
