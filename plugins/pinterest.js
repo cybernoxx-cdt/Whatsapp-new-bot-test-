@@ -22,7 +22,7 @@ function validImageUrl(value) {
 
 export default {
     name: 'pinterest',
-    aliases: ['pin', 'pins', 'pinsearch'],
+    aliases: ['pins', 'pinsearch'],
     desc: 'Search Pinterest and send up to 15 images as one album',
     ownerOnly: true,
 

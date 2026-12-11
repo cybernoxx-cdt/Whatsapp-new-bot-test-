@@ -1331,19 +1331,22 @@ async function loadPlugins() {
     for (const f of files) {
         try {
             const mod = await import(pathToFileURL(path.join(PLUGINS_DIR, f)).href);
-            const p = mod.default;
-            if (!p?.name || typeof p.run !== 'function') {
-                console.log(`⚠️ plugin skipped (needs name + run): ${f}`);
-                continue;
+            // A plugin file may export one command or an array of commands.
+            const entries = Array.isArray(mod.default) ? mod.default : [mod.default];
+            for (const p of entries) {
+                if (!p?.name || typeof p.run !== 'function') {
+                    console.log(`⚠️ plugin skipped (needs name + run): ${f}`);
+                    continue;
+                }
+                p.name = String(p.name).toLowerCase();
+                const names = [p.name, ...(p.aliases || []).map(a => String(a).toLowerCase())];
+                for (const n of names) {
+                    if (PLUGIN_MAP.has(n)) console.log(`⚠️ plugin command "${n}" overridden by ${f}`);
+                    PLUGIN_MAP.set(n, p);
+                }
+                PLUGIN_LIST.push(p);
+                if (typeof p.onMessage === 'function') REPLY_PLUGIN_LIST.push(p);
             }
-            p.name = String(p.name).toLowerCase();
-            const names = [p.name, ...(p.aliases || []).map(a => String(a).toLowerCase())];
-            for (const n of names) {
-                if (PLUGIN_MAP.has(n)) console.log(`⚠️ plugin command "${n}" overridden by ${f}`);
-                PLUGIN_MAP.set(n, p);
-            }
-            PLUGIN_LIST.push(p);
-            if (typeof p.onMessage === 'function') REPLY_PLUGIN_LIST.push(p);
         } catch (e) {
             console.log(`❌ plugin load error (${f}):`, e.message);
         }
@@ -1525,6 +1528,8 @@ async function executeCommand(sock, m) {
     // for prefixed commands so a missing reply can be traced to mode/owner gates.
     // The configured owner is allowed to control EVERY session regardless
     // of its self/inbox/group mode. Mode restrictions apply to non-owners only.
+    // Silent commands (group management): non-owners get no response at all.
+    if (!isOwner && plugin?.silent) return;
     if (!isOwner && (!inAllowedChat || BOT_MODE === 'self')) {
         console.log(`${SESSION_LABEL} 🔒 Command blocked (mode=${BOT_MODE}, owner=false, group=${isGroupChat})`);
         await sock.sendMessage(jid, {
