@@ -77,24 +77,50 @@ export default {
                 ? String(rawId).replace(/:\d+(?=@)/, '')
                 : String(rawId).replace(/\D/g, '') + '@s.whatsapp.net';
 
-            // Elaina/Baileys generateProfilePicture defaults to 720x720 with
-            // sharp fit:'cover' — that centre-crops. Passing explicit canvas
-            // dimensions prevents the crop. WhatsApp currently rejects tall
-            // profile pictures on some accounts with 'not-acceptable' (406),
-            // so fall back to a square full-image canvas, which it accepts.
-            let W = 720, H = 1280, mode = 'full tall';
-            let finalBuffer = await makeCanvas(W, H);
-            try {
-                await sock.updateProfilePicture(botJid, finalBuffer, { width: W, height: H });
-            } catch (err) {
-                const msg = String(err?.message || err);
-                const code = err?.output?.statusCode || err?.statusCode;
-                if (!/not-acceptable/i.test(msg) && code !== 406) throw err;
-                console.log('[SETPP] Tall profile picture rejected (' + msg + '), retrying square full-image canvas');
-                W = 720; H = 720; mode = 'full square (tall rejected by WhatsApp)';
-                finalBuffer = await makeCanvas(W, H);
-                await sock.updateProfilePicture(botJid, finalBuffer, { width: W, height: H });
+            // Latest working fullpp method (researched across Baileys forks
+            // and public bot code, 2026-12-12): scale the picture to fit
+            // INSIDE 720x720 keeping its original aspect ratio — no crop,
+            // no padding — and send it as a single picture type="image"
+            // node in a raw w:profile:picture IQ via sock.query, bypassing
+            // the library's square-crop preprocessing. WhatsApp rejects
+            // profile pictures with a side over ~720px ('not-acceptable',
+            // verified live with 720x1280), so a 736x1225 photo becomes
+            // 433x720 and displays full/tall. Preview node is not needed.
+            // Fallbacks: fit inside 640x640, then a square full-image canvas.
+            const fitInside = async (max) => {
+                const fitted = await sharp(buffer)
+                    .rotate()
+                    .resize(max, max, { fit: 'inside' })
+                    .jpeg({ quality: 90, chromaSubsampling: '4:2:0' })
+                    .toBuffer();
+                const m = await sharp(fitted).metadata();
+                return { buffer: fitted, width: m.width, height: m.height };
+            };
+            const sendRawPicture = (img) => sock.query({
+                tag: 'iq',
+                attrs: { to: 's.whatsapp.net', type: 'set', xmlns: 'w:profile:picture' },
+                content: [{ tag: 'picture', attrs: { type: 'image' }, content: img }],
+            });
+
+            const attempts = [
+                { ...(await fitInside(720)), mode: 'full picture (original aspect, no crop)', send: sendRawPicture },
+                { ...(await fitInside(640)), mode: 'full picture 640 fit (original aspect, no crop)', send: sendRawPicture },
+                { buffer: await makeCanvas(720, 720), width: 720, height: 720, mode: 'full square canvas', send: (img) => sock.updateProfilePicture(botJid, img, { width: 720, height: 720 }) },
+            ];
+
+            let W, H, mode, finalBuffer, lastErr;
+            for (const attempt of attempts) {
+                try {
+                    await attempt.send(attempt.buffer);
+                    ({ width: W, height: H, mode, buffer: finalBuffer } = attempt);
+                    lastErr = null;
+                    break;
+                } catch (err) {
+                    lastErr = err;
+                    console.log('[SETPP] ' + attempt.width + 'x' + attempt.height + ' rejected: ' + (err?.message || err));
+                }
             }
+            if (lastErr) throw lastErr;
             const sizeKB = (finalBuffer.length / 1024).toFixed(1);
 
             await sock.sendMessage(jid, {
