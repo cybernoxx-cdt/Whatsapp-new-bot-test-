@@ -188,7 +188,7 @@ async function transcodeVideo(buffer, quality) {
   try {
     await fs.writeFile(input, buffer);
     await new Promise((resolve, reject) => {
-      const args = ['-y', '-v', 'error', '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-vf', 'scale=-2:min(ih\,' + height + ')', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', output];
+      const args = ['-y', '-v', 'error', '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-vf', 'scale=-2:\'min(ih,' + height + ')\'', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', output];
       const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
       let err = '';
       child.stderr.on('data', d => { err = (err + d.toString()).slice(-1500); });
@@ -283,6 +283,40 @@ function kindCard(ctx, s) {
     { id: 'video', text: '🎬 Video' }
   ]);
 }
+
+function audioFormatCard(ctx, s) {
+  return sendCard(ctx, s, [
+    '╭━━━〔 🎵 ' + boldFont('AUDIO OPTIONS') + ' 〕━━━╮', '',
+    '🎬 *' + s.title + '*', metaLine(s), '',
+    '👇 *Choose delivery format:*'
+  ].filter(Boolean).join('\n'), [
+    { id: 'voice', text: '🎙️ Voice Note' },
+    { id: 'document', text: '📄 MP3 Document' }
+  ]);
+}
+function qualityCard(ctx, s) {
+  return sendCard(ctx, s, [
+    '╭━━━〔 🎬 ' + boldFont('VIDEO QUALITY') + ' 〕━━━╮', '',
+    '🎬 *' + s.title + '*', metaLine(s), '',
+    '👇 *Choose output quality:*'
+  ].filter(Boolean).join('\n'), ['360p', '480p', '720p', '1080p'].map(q => ({ id: 'quality:' + q, text: '🎞️ ' + q })));
+}
+function resultsCard(ctx, s, input, results) {
+  const lines = results.map((v, i) =>
+    '*' + (i + 1) + '.* 🎬 *' + clean(v.title, 70) + '*\n' +
+    '     ' + (metaLine(v) || '👤 *YouTube*'));
+  const body = [
+    '╭━━━〔 🔎 ' + boldFont('YOUTUBE SEARCH') + ' 〕━━━╮', '',
+    '🎵 *' + clean(input, 90) + '*',
+    '📦 *' + results.length + ' results found*', '',
+    lines.join('\n\n'), '',
+    '👇 *Select a result below:*'
+  ].join('\n');
+  const rows = results.map((v, i) => ({
+    id: 'result:' + (i + 1), title: (i + 1) + '. ' + v.title, description: [v.channel, v.duration].filter(Boolean).join(' • ')
+  }));
+  return sendList(ctx, s, body, rows, '🎬 SEARCH RESULTS', '🎬 SELECT VIDEO');
+}
 async function deliver(ctx, s, kind, format) {
   await react(ctx, '⏳');
   await ctx.reply('╭━━━〔 ⬇️ ' + boldFont('DOWNLOADING') + ' 〕━━━╮\n\n🎬 *' + s.title + '*\n' +
@@ -296,7 +330,9 @@ async function deliver(ctx, s, kind, format) {
   } else if (kind === 'audio') {
     await ctx.sock.sendMessage(ctx.jid, { document: media.buffer, mimetype: 'audio/mpeg', fileName: name + '.mp3', caption }, { quoted: ctx.m });
   } else {
-    const compatible = await transcodeVideo(media.buffer, s.quality || '720p');
+    let compatible;
+    try { compatible = await transcodeVideo(media.buffer, s.quality || '720p'); }
+    catch (e) { console.warn('[YT TRANSCODE] Falling back to original file:', e?.message || e); compatible = media.buffer; }
     if (format === 'video') {
       await ctx.sock.sendMessage(ctx.jid, { video: compatible, mimetype: 'video/mp4', fileName: name + '.mp4', caption }, { quoted: ctx.m });
     } else {
@@ -321,17 +357,17 @@ async function directDownload(ctx, input, kind) {
     '\n\n> ✦ Zero MD');
   if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
   try {
-    let item;
     const direct = youtubeUrl(input);
-    if (direct) item = { title: kind === 'audio' ? 'YouTube Song' : 'YouTube Video', channel: '', duration: '', views: '', url: direct, thumbnail: youtubeThumbnail(direct) };
-    else {
-      if (/^https?:\/\//i.test(input)) return ctx.reply('❌ Please provide a valid YouTube URL.');
-      const results = await searchYouTube(ctx, input);
-      if (!results.length) return ctx.reply('😕 *No results found.*\nTry another name.');
-      item = results[0];
+    if (direct) {
+      const s = setSession(ctx, { stage: kind === 'audio' ? 'format' : 'quality', kind, source: direct,
+        title: kind === 'audio' ? 'YouTube Song' : 'YouTube Video', channel: '', duration: '', views: '', thumbnail: youtubeThumbnail(direct) });
+      return kind === 'audio' ? audioFormatCard(ctx, s) : qualityCard(ctx, s);
     }
-    const s = { source: item.url, title: item.title, channel: item.channel, duration: item.duration, views: item.views, thumbnail: item.thumbnail || youtubeThumbnail(item.url), quality: '720p' };
-    await deliver(ctx, s, kind, kind === 'audio' ? 'document' : 'video');
+    if (/^https?:\/\//i.test(input)) return ctx.reply('❌ Please provide a valid YouTube URL.');
+    const results = await searchYouTube(ctx, input);
+    if (!results.length) return ctx.reply('😕 *No results found.*\nTry another name.');
+    const s = setSession(ctx, { stage: 'search', presetKind: kind, results });
+    return resultsCard(ctx, s, input, results);
   } catch (e) {
     console.error('[YT DIRECT]', e?.stack || e);
     await react(ctx, '❌');
@@ -367,20 +403,7 @@ const ytPlugin = {
       const results = await searchYouTube(ctx, input);
       if (!results.length) return ctx.reply('😕 *No results found.*\nTry another search term.');
       const s = setSession(ctx, { stage: 'search', results });
-      const lines = results.map((v, i) =>
-        '*' + (i + 1) + '.* 🎬 *' + clean(v.title, 70) + '*\n' +
-        '     ' + (metaLine(v) || '👤 *YouTube*'));
-      const body = [
-        '╭━━━〔 🔎 ' + boldFont('YOUTUBE SEARCH') + ' 〕━━━╮', '',
-        '🎵 *' + clean(input, 90) + '*',
-        '📦 *' + results.length + ' results found*', '',
-        lines.join('\n\n'), '',
-        '👇 *Select a result below:*'
-      ].join('\n');
-      const rows = results.map((v, i) => ({
-        id: 'result:' + (i + 1), title: (i + 1) + '. ' + v.title, description: [v.channel, v.duration].filter(Boolean).join(' • ')
-      }));
-      return sendList(ctx, s, body, rows, '🎬 SEARCH RESULTS', '🎬 SELECT VIDEO');
+      return resultsCard(ctx, s, input, results);
     } catch (e) {
       console.error('[YT SEARCH]', e?.message || e);
       await react(ctx, '❌');
@@ -403,32 +426,19 @@ const ytPlugin = {
       if (s.stage === 'search' && action.startsWith('result:')) {
         const selected = s.results[Number(action.split(':')[1]) - 1];
         if (!selected) { await ctx.reply('❌ Invalid search selection.'); sessions.delete(key); return true; }
-        const next = setSession(ctx, {
-          stage: 'kind', source: selected.url, title: selected.title, channel: selected.channel,
-          duration: selected.duration, views: selected.views, thumbnail: selected.thumbnail || youtubeThumbnail(selected.url)
-        });
-        await kindCard(ctx, next);
+        const base = { source: selected.url, title: selected.title, channel: selected.channel,
+          duration: selected.duration, views: selected.views, thumbnail: selected.thumbnail || youtubeThumbnail(selected.url) };
+        if (s.presetKind === 'audio') { await audioFormatCard(ctx, setSession(ctx, { ...base, stage: 'format', kind: 'audio' })); return true; }
+        if (s.presetKind === 'video') { await qualityCard(ctx, setSession(ctx, { ...base, stage: 'quality', kind: 'video' })); return true; }
+        await kindCard(ctx, setSession(ctx, { ...base, stage: 'kind' }));
         return true;
       }
       if (s.stage === 'kind' && action === 'audio') {
-        const next = setSession(ctx, { ...s, stage: 'format', kind: 'audio' });
-        await sendCard(ctx, next, [
-          '╭━━━〔 🎵 ' + boldFont('AUDIO OPTIONS') + ' 〕━━━╮', '',
-          '🎬 *' + next.title + '*', metaLine(next), '',
-          '👇 *Choose delivery format:*'
-        ].filter(Boolean).join('\n'), [
-          { id: 'voice', text: '🎙️ Voice Note' },
-          { id: 'document', text: '📄 MP3 Document' }
-        ]);
+        await audioFormatCard(ctx, setSession(ctx, { ...s, stage: 'format', kind: 'audio' }));
         return true;
       }
       if (s.stage === 'kind' && action === 'video') {
-        const next = setSession(ctx, { ...s, stage: 'quality', kind: 'video' });
-        await sendCard(ctx, next, [
-          '╭━━━〔 🎬 ' + boldFont('VIDEO QUALITY') + ' 〕━━━╮', '',
-          '🎬 *' + next.title + '*', metaLine(next), '',
-          '👇 *Choose output quality:*'
-        ].filter(Boolean).join('\n'), ['360p', '480p', '720p', '1080p'].map(q => ({ id: 'quality:' + q, text: '🎞️ ' + q })));
+        await qualityCard(ctx, setSession(ctx, { ...s, stage: 'quality', kind: 'video' }));
         return true;
       }
       if (s.stage === 'quality' && action.startsWith('quality:')) {
