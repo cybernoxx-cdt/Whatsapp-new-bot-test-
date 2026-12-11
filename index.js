@@ -1182,7 +1182,10 @@ async function dialGroup(groupJid, url) {
     const callId = call?.callId ?? call?.id;
     if (!callId) throw new Error('Group call did not return a callId.');
     watchCall(call, 'group call');
-    call.once('ended', reason => markCallEnded(callId, reason));
+    call.on('ringing', () => console.log('📳 Group call is ringing:', callId));
+    call.on('connected', () => console.log('✅ Group call connected:', callId));
+    call.on('error', error => console.error('❌ Group call error:', error?.message || error));
+    call.once('ended', reason => { console.log('📴 Group call ended:', reason || ''); markCallEnded(callId, reason); });
     await armAutoHangup(call, prepared.file, `group call ${callId}`);
     return call;
 }
