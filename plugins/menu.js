@@ -155,6 +155,6 @@ export default {
       '✨ Menu Category Are Loaded Successfully ✨',
     ].join('\n');
 
-    await sendNativeMenuIntro(sock, jid, m, caption, sections);
+    await sendNativeMenuIntro(sock, jid, m, caption, sections, prefix);
   }
 };
