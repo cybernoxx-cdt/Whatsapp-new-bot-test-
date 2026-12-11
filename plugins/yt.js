@@ -54,6 +54,8 @@ function parseResults(payload) {
     if (title && url) found.push({
       title: clean(title, 160),
       channel: clean(item.channel || item.author || item.uploader || item.artist || 'YouTube', 70),
+      duration: clean(item.duration || item.length || item.timestamp || '', 20),
+      views: clean(item.views || item.viewCount || item.view_count || '', 24),
       thumbnail: typeof thumbnail === 'string' && /^https:\/\//i.test(thumbnail) ? thumbnail : '',
       url
     });
@@ -212,25 +214,44 @@ function getSession(ctx) {
   if (!s || Date.now() - s.at > TTL) { sessions.delete(key); return null; }
   return s;
 }
-function nativeFlow(s, rows, title, button) {
-  return [{ text: button, sections: [{ title, rows: rows.map(row => ({
-    id: 'yt:' + s.id + ':' + row.id,
-    title: clean(row.title, 24),
-    description: clean(row.description || '', 72)
-  })) }] }];
-}
-async function sendMenu(ctx, s, body, rows, title, button) {
+const FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
+const boldFont = (t) => String(t || '').replace(/[A-Za-z0-9]/g, (c) => {
+  const code = c.charCodeAt(0);
+  if (code >= 65 && code <= 90) return String.fromCodePoint(0x1D5D4 + code - 65);
+  if (code >= 97 && code <= 122) return String.fromCodePoint(0x1D5EE + code - 97);
+  return String.fromCodePoint(0x1D7EC + code - 48);
+});
+const metaLine = (v) => [v.channel ? '👤 *' + v.channel + '*' : '', v.duration ? '⏱️ *' + v.duration + '*' : '', v.views ? '👁️ *' + v.views + '*' : ''].filter(Boolean).join('  •  ');
+
+async function sendCard(ctx, s, body, buttons) {
   const thumbnail = await fetchThumbnail(s.thumbnail || youtubeThumbnail(s.source));
-  const payload = {
-    ...(thumbnail ? { image: thumbnail, mimetype: 'image/jpeg', caption: body } : { text: body }),
-    footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
-    nativeFlow: nativeFlow(s, rows, title, button)
-  };
+  const nativeFlow = buttons.map(b => ({ text: b.text, id: 'yt:' + s.id + ':' + b.id }));
   let sent;
-  try { sent = await ctx.sock.sendMessage(ctx.jid, payload, { quoted: ctx.m }); }
-  catch (error) {
-    console.warn('[YT MENU] Thumbnail card failed; retrying native menu:', error?.message || error);
-    sent = await ctx.sock.sendMessage(ctx.jid, { text: body, footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱', nativeFlow: nativeFlow(s, rows, title, button) }, { quoted: ctx.m });
+  try {
+    sent = await ctx.sock.sendMessage(ctx.jid,
+      { ...(thumbnail ? { image: thumbnail, mimetype: 'image/jpeg', caption: body } : { text: body }), footer: FOOTER, nativeFlow },
+      { quoted: ctx.m });
+  } catch (error) {
+    console.warn('[YT CARD] Card failed; retrying text buttons:', error?.message || error);
+    sent = await ctx.sock.sendMessage(ctx.jid, { text: body, footer: FOOTER, nativeFlow }, { quoted: ctx.m });
+  }
+  const current = getSession(ctx);
+  if (current?.id === s.id) current.promptId = sent?.key?.id || null;
+  return sent;
+}
+async function sendList(ctx, s, body, rows, title, button) {
+  const thumbnail = await fetchThumbnail(s.thumbnail || (s.results?.[0] ? (s.results[0].thumbnail || youtubeThumbnail(s.results[0].url)) : ''));
+  const nativeFlow = [{ text: button, sections: [{ title, rows: rows.map(row => ({
+    id: 'yt:' + s.id + ':' + row.id, title: clean(row.title, 24), description: clean(row.description || '', 72)
+  })) }] }];
+  let sent;
+  try {
+    sent = await ctx.sock.sendMessage(ctx.jid,
+      { ...(thumbnail ? { image: thumbnail, mimetype: 'image/jpeg', caption: body } : { text: body }), footer: FOOTER, nativeFlow },
+      { quoted: ctx.m });
+  } catch (error) {
+    console.warn('[YT LIST] Card failed; retrying text list:', error?.message || error);
+    sent = await ctx.sock.sendMessage(ctx.jid, { text: body, footer: FOOTER, nativeFlow }, { quoted: ctx.m });
   }
   const current = getSession(ctx);
   if (current?.id === s.id) current.promptId = sent?.key?.id || null;
@@ -247,17 +268,28 @@ function quotedId(message) {
   }
   return '';
 }
-function kindRows() {
-  return [
-    { id: 'audio', title: '🎵 Audio', description: 'Voice Note or MP3 Document' },
-    { id: 'video', title: '🎬 Video', description: 'Playable MP4 or Video Document' }
-  ];
+async function react(ctx, emoji) {
+  try { await ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.m.key } }); } catch {}
+}
+function kindCard(ctx, s) {
+  const body = [
+    '╭━━━〔 🎧 ' + boldFont('YOUTUBE DOWNLOAD') + ' 〕━━━╮', '',
+    '🎬 *' + s.title + '*',
+    metaLine(s) || '🔗 *YouTube*', '',
+    '👇 *Choose what you want:*'
+  ].join('\n');
+  return sendCard(ctx, s, body, [
+    { id: 'audio', text: '🎵 Audio' },
+    { id: 'video', text: '🎬 Video' }
+  ]);
 }
 async function deliver(ctx, s, kind, format) {
-  await ctx.reply('⏳ *' + s.title + '*\nPreparing ' + kind + '…');
+  await react(ctx, '⏳');
+  await ctx.reply('╭━━━〔 ⬇️ ' + boldFont('DOWNLOADING') + ' 〕━━━╮\n\n🎬 *' + s.title + '*\n' +
+    (kind === 'audio' ? '🎵 *Audio*' : '🎬 *Video* • ' + (s.quality || '720p')) + '\n⏳ *Please wait…*');
   const media = await downloadMedia(s.source, kind);
-  const name = clean(s.title, 80).replace(/[\\\\/:*?"<>|]/g, '_') || 'youtube-media';
-  const caption = '✨ *' + s.title + '*\n' + (s.channel ? '👤 ' + s.channel + '\n' : '') + '✦ Zero MD';
+  const name = clean(s.title, 80).replace(/[\\/:*?"<>|]/g, '_') || 'youtube-media';
+  const caption = '╭━━━〔 ✨ ' + boldFont('ZERO MD') + ' 〕━━━╮\n\n🎬 *' + s.title + '*\n' + (metaLine(s) ? metaLine(s) + '\n' : '') + '\n> ✦ Zero MD';
   if (kind === 'audio' && format === 'voice') {
     const voice = await makeVoice(media.buffer);
     await ctx.sock.sendMessage(ctx.jid, { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: ctx.m });
@@ -271,47 +303,88 @@ async function deliver(ctx, s, kind, format) {
       await ctx.sock.sendMessage(ctx.jid, { document: compatible, mimetype: 'video/mp4', fileName: name + '.mp4', caption }, { quoted: ctx.m });
     }
   }
-  try { await ctx.sock.sendMessage(ctx.jid, { react: { text: '✅', key: ctx.m.key } }); } catch {}
+  await react(ctx, '✅');
+}
+async function searchYouTube(ctx, input) {
+  await react(ctx, '🔎');
+  await ctx.reply('╭━━━〔 🔎 ' + boldFont('SEARCHING YOUTUBE') + ' 〕━━━╮\n\n🎵 *' + clean(input, 90) + '*\n⏳ *Finding the best results for you…*');
+  const response = await api('search', { q: input });
+  if (!response.data) throw new Error('Search API returned media instead of JSON.');
+  return parseResults(response.data);
+}
+async function directDownload(ctx, input, kind) {
+  const label = kind === 'audio' ? '🎵 ' + boldFont('SONG DOWNLOADER') : '🎬 ' + boldFont('VIDEO DOWNLOADER');
+  if (!input) return ctx.reply('╭━━━〔 ' + label + ' 〕━━━╮\n\n' +
+    (kind === 'audio'
+      ? '🎵 *By name:* `' + ctx.prefix + 'song <song name>`\n🔗 *By URL:* `' + ctx.prefix + 'song https://youtu.be/VIDEO_ID`'
+      : '🎬 *By name:* `' + ctx.prefix + 'video <video name>`\n🔗 *By URL:* `' + ctx.prefix + 'video https://youtu.be/VIDEO_ID`') +
+    '\n\n> ✦ Zero MD');
+  if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
+  try {
+    let item;
+    const direct = youtubeUrl(input);
+    if (direct) item = { title: kind === 'audio' ? 'YouTube Song' : 'YouTube Video', channel: '', duration: '', views: '', url: direct, thumbnail: youtubeThumbnail(direct) };
+    else {
+      if (/^https?:\/\//i.test(input)) return ctx.reply('❌ Please provide a valid YouTube URL.');
+      const results = await searchYouTube(ctx, input);
+      if (!results.length) return ctx.reply('😕 *No results found.*\nTry another name.');
+      item = results[0];
+    }
+    const s = { source: item.url, title: item.title, channel: item.channel, duration: item.duration, views: item.views, thumbnail: item.thumbnail || youtubeThumbnail(item.url), quality: '720p' };
+    await deliver(ctx, s, kind, kind === 'audio' ? 'document' : 'video');
+  } catch (e) {
+    console.error('[YT DIRECT]', e?.stack || e);
+    await react(ctx, '❌');
+    return ctx.reply('❌ *Download failed*\n' + clean(e?.message || 'Unknown error', 220));
+  }
 }
 
-export default {
+const ytPlugin = {
   name: 'yt',
-  aliases: [],
-  desc: 'Search YouTube or process a YouTube URL using native Audio and Video menus',
+  aliases: ['youtube', 'ytdl'],
+  desc: 'Search YouTube and download audio or video with buttons',
   category: 'download',
   ownerOnly: false,
 
   async run(ctx) {
     const input = clean(ctx.text, 240);
-    if (!input) return ctx.reply(
-      '🎬 *ZERO MD YOUTUBE*\n\nSearch: ' + ctx.prefix + 'yt <song or video name>\n' +
-      'URL: ' + ctx.prefix + 'yt https://youtu.be/VIDEO_ID'
-    );
+    if (!input) return ctx.reply([
+      '╭━━━〔 🎧 ' + boldFont('ZERO MD YOUTUBE') + ' 〕━━━╮', '',
+      '🔎 *Search:* `' + ctx.prefix + 'yt <song or video name>`',
+      '🔗 *URL:* `' + ctx.prefix + 'yt https://youtu.be/VIDEO_ID`', '',
+      '🎵 *Direct audio:* `' + ctx.prefix + 'song <name / URL>`',
+      '🎬 *Direct video:* `' + ctx.prefix + 'video <name / URL>`', '',
+      '> ✦ Zero MD'
+    ].join('\n'));
     if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
     const direct = youtubeUrl(input);
     if (direct) {
-      const s = setSession(ctx, { stage: 'kind', source: direct, title: 'YouTube Media', channel: '', thumbnail: youtubeThumbnail(direct) });
-      return sendMenu(ctx, s, '╭━━〔 🎧 YOUTUBE DOWNLOAD 〕━━╮\n\n🔗 URL accepted.\nChoose Audio or Video.',
-        kindRows(), 'MEDIA CATEGORY', 'CHOOSE CATEGORY');
+      const s = setSession(ctx, { stage: 'kind', source: direct, title: 'YouTube Media', channel: '', duration: '', views: '', thumbnail: youtubeThumbnail(direct) });
+      return kindCard(ctx, s);
     }
     if (/^https?:\/\//i.test(input)) return ctx.reply('❌ Please provide a valid YouTube URL.');
     try {
-      await ctx.reply('🔎 Searching YouTube…');
-      const response = await api('search', { q: input });
-      if (!response.data) throw new Error('Search API returned media instead of JSON.');
-      const results = parseResults(response.data);
-      if (!results.length) return ctx.reply('❌ No search results found. Try another search term.');
+      const results = await searchYouTube(ctx, input);
+      if (!results.length) return ctx.reply('😕 *No results found.*\nTry another search term.');
       const s = setSession(ctx, { stage: 'search', results });
+      const lines = results.map((v, i) =>
+        '*' + (i + 1) + '.* 🎬 *' + clean(v.title, 70) + '*\n' +
+        '     ' + (metaLine(v) || '👤 *YouTube*'));
+      const body = [
+        '╭━━━〔 🔎 ' + boldFont('YOUTUBE SEARCH') + ' 〕━━━╮', '',
+        '🎵 *' + clean(input, 90) + '*',
+        '📦 *' + results.length + ' results found*', '',
+        lines.join('\n\n'), '',
+        '👇 *Select a result below:*'
+      ].join('\n');
       const rows = results.map((v, i) => ({
-        id: 'result:' + (i + 1), title: (i + 1) + '. ' + v.title, description: v.channel
+        id: 'result:' + (i + 1), title: (i + 1) + '. ' + v.title, description: [v.channel, v.duration].filter(Boolean).join(' • ')
       }));
-      return sendMenu(ctx, s,
-        '╭━━〔 🔎 YOUTUBE SEARCH 〕━━╮\n\nFound ' + results.length +
-        ' results for: *' + clean(input, 90) + '*\nSelect a result below.',
-        rows, 'SEARCH RESULTS', 'SELECT VIDEO');
+      return sendList(ctx, s, body, rows, '🎬 SEARCH RESULTS', '🎬 SELECT VIDEO');
     } catch (e) {
       console.error('[YT SEARCH]', e?.message || e);
-      return ctx.reply('❌ YouTube search failed: ' + clean(e?.message || 'Unknown error', 220));
+      await react(ctx, '❌');
+      return ctx.reply('❌ *YouTube search failed*\n' + clean(e?.message || 'Unknown error', 220));
     }
   },
 
@@ -331,36 +404,46 @@ export default {
         const selected = s.results[Number(action.split(':')[1]) - 1];
         if (!selected) { await ctx.reply('❌ Invalid search selection.'); sessions.delete(key); return true; }
         const next = setSession(ctx, {
-          stage: 'kind', source: selected.url, title: selected.title, channel: selected.channel, thumbnail: selected.thumbnail || youtubeThumbnail(selected.url)
+          stage: 'kind', source: selected.url, title: selected.title, channel: selected.channel,
+          duration: selected.duration, views: selected.views, thumbnail: selected.thumbnail || youtubeThumbnail(selected.url)
         });
-        await sendMenu(ctx, next, '🎬 *' + selected.title + '*\n👤 ' + selected.channel + '\n\nChoose Audio or Video.',
-          kindRows(), 'MEDIA CATEGORY', 'CHOOSE CATEGORY');
+        await kindCard(ctx, next);
         return true;
       }
-      if (s.stage === 'kind' && ['audio', 'video'].includes(action)) {
-        if (action === 'video') {
-          const next = setSession(ctx, { stage: 'quality', source: s.source, title: s.title, channel: s.channel, thumbnail: s.thumbnail, kind: 'video' });
-          const rows = ['360p', '480p', '720p', '1080p'].map(q => ({ id: 'quality:' + q, title: '🎞️ ' + q, description: 'WhatsApp compatible MP4 output' }));
-          await sendMenu(ctx, next, '╭━━〔 🎬 VIDEO QUALITY 〕━━╮\n\n*' + next.title + '*\nSelect output quality.', rows, 'SELECT VIDEO QUALITY', 'CHOOSE QUALITY');
-          return true;
-        }
-        const next = setSession(ctx, { stage: 'format', source: s.source, title: s.title, channel: s.channel, thumbnail: s.thumbnail, kind: 'audio' });
-        const rows = [
-          { id: 'voice', title: '🎙️ Voice Note', description: 'WhatsApp voice message' },
-          { id: 'document', title: '📄 Audio Document', description: 'MP3 file attachment' }
-        ];
-        await sendMenu(ctx, next, '╭━━〔 🎵 AUDIO OPTIONS 〕━━╮\n\n*' + next.title + '*\nChoose delivery format.', rows, 'AUDIO DELIVERY', 'CHOOSE FORMAT');
+      if (s.stage === 'kind' && action === 'audio') {
+        const next = setSession(ctx, { ...s, stage: 'format', kind: 'audio' });
+        await sendCard(ctx, next, [
+          '╭━━━〔 🎵 ' + boldFont('AUDIO OPTIONS') + ' 〕━━━╮', '',
+          '🎬 *' + next.title + '*', metaLine(next), '',
+          '👇 *Choose delivery format:*'
+        ].filter(Boolean).join('\n'), [
+          { id: 'voice', text: '🎙️ Voice Note' },
+          { id: 'document', text: '📄 MP3 Document' }
+        ]);
+        return true;
+      }
+      if (s.stage === 'kind' && action === 'video') {
+        const next = setSession(ctx, { ...s, stage: 'quality', kind: 'video' });
+        await sendCard(ctx, next, [
+          '╭━━━〔 🎬 ' + boldFont('VIDEO QUALITY') + ' 〕━━━╮', '',
+          '🎬 *' + next.title + '*', metaLine(next), '',
+          '👇 *Choose output quality:*'
+        ].filter(Boolean).join('\n'), ['360p', '480p', '720p', '1080p'].map(q => ({ id: 'quality:' + q, text: '🎞️ ' + q })));
         return true;
       }
       if (s.stage === 'quality' && action.startsWith('quality:')) {
         const quality = action.slice('quality:'.length);
         if (!['360p', '480p', '720p', '1080p'].includes(quality)) return true;
-        const next = setSession(ctx, { stage: 'format', source: s.source, title: s.title, channel: s.channel, thumbnail: s.thumbnail, kind: 'video', quality });
-        const rows = [
-          { id: 'video', title: '▶️ Playable Video', description: 'Optimized WhatsApp MP4' },
-          { id: 'document', title: '📄 Video Document', description: 'MP4 file attachment' }
-        ];
-        await sendMenu(ctx, next, '╭━━〔 🎬 VIDEO DELIVERY 〕━━╮\n\n*' + next.title + '*\nQuality: *' + quality + '*\nChoose delivery format.', rows, 'VIDEO DELIVERY', 'CHOOSE FORMAT');
+        const next = setSession(ctx, { ...s, stage: 'format', kind: 'video', quality });
+        await sendCard(ctx, next, [
+          '╭━━━〔 🎬 ' + boldFont('VIDEO DELIVERY') + ' 〕━━━╮', '',
+          '🎬 *' + next.title + '*',
+          '🎞️ *Quality:* *' + quality + '*', '',
+          '👇 *Choose delivery format:*'
+        ].join('\n'), [
+          { id: 'video', text: '▶️ Playable Video' },
+          { id: 'document', text: '📄 Video Document' }
+        ]);
         return true;
       }
       if (s.stage === 'format') {
@@ -374,9 +457,30 @@ export default {
       return false;
     } catch (e) {
       console.error('[YT DOWNLOAD]', e?.stack || e);
+      await react(ctx, '❌');
       await ctx.reply('❌ *YouTube download failed*\n' + clean(e?.message || 'Unknown error', 220));
       sessions.delete(key);
       return true;
     }
   }
 };
+
+export default [
+  ytPlugin,
+  {
+    name: 'song',
+    aliases: ['mp3', 'ytaudio', 'play'],
+    desc: 'Download a song directly as MP3 by name or YouTube URL',
+    category: 'download',
+    ownerOnly: false,
+    async run(ctx) { return directDownload(ctx, clean(ctx.text, 240), 'audio'); }
+  },
+  {
+    name: 'video',
+    aliases: ['mp4', 'ytvideo'],
+    desc: 'Download a video directly as MP4 by name or YouTube URL',
+    category: 'download',
+    ownerOnly: false,
+    async run(ctx) { return directDownload(ctx, clean(ctx.text, 240), 'video'); }
+  }
+];
