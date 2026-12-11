@@ -119,12 +119,31 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   try {
     sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
   } catch (error) {
-    console.warn('[CINESUBZ MENU] Interactive payload unavailable; sending numbered fallback:', clean(error.message, 120));
-    const optionRows = sections.length ? sections.flatMap(section => section.rows) : rows;
-    const optionsText = optionRows.map((row, index) =>
-      row.title + (row.description ? ' — ' + row.description : '')
-    );
-    sent = await c.sock.sendMessage(c.jid, { text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\n'), footer: '✦ GOD VOIP MD' }, { quoted: c.m });
+    // An unavailable poster URL must not remove the native WhatsApp menu.
+    // Retry as text + nativeFlow before falling back to numbered text.
+    console.warn('[CINESUBZ MENU] Image/interactive send failed; retrying native menu without poster:', clean(error.message, 120));
+    if (nativeFlow.length) {
+      try {
+        sent = await c.sock.sendMessage(c.jid, {
+          text,
+          footer: '✦ GOD VOIP MD',
+          nativeFlow,
+          ...(cards.length ? { cards: cards.slice(0, 10) } : {})
+        }, { quoted: c.m });
+      } catch (nativeError) {
+        console.warn('[CINESUBZ MENU] Native text menu failed; using numbered fallback:', clean(nativeError.message, 120));
+      }
+    }
+    if (!sent) {
+      const optionRows = sections.length ? sections.flatMap(section => section.rows) : rows;
+      const optionsText = optionRows.map(row =>
+        row.title + (row.description ? ' — ' + row.description : '')
+      );
+      sent = await c.sock.sendMessage(c.jid, {
+        text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\n'),
+        footer: '✦ GOD VOIP MD'
+      }, { quoted: c.m });
+    }
   }
   const current = getSession(c);
   if (current && current.flowId === flowId) {
