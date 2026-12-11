@@ -186,7 +186,7 @@ async function transcodeVideo(buffer, quality) {
   try {
     await fs.writeFile(input, buffer);
     await new Promise((resolve, reject) => {
-      const args = ['-y', '-v', 'error', '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-vf', 'scale=-2:min(ih\\,' + height + ')', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', output];
+      const args = ['-y', '-v', 'error', '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-vf', 'scale=-2:min(ih\,' + height + ')', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', output];
       const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
       let err = '';
       child.stderr.on('data', d => { err = (err + d.toString()).slice(-1500); });
@@ -254,10 +254,10 @@ function kindRows() {
   ];
 }
 async function deliver(ctx, s, kind, format) {
-  await ctx.reply('⏳ *' + s.title + '*\\nPreparing ' + kind + '…');
+  await ctx.reply('⏳ *' + s.title + '*\nPreparing ' + kind + '…');
   const media = await downloadMedia(s.source, kind);
   const name = clean(s.title, 80).replace(/[\\\\/:*?"<>|]/g, '_') || 'youtube-media';
-  const caption = '✨ *' + s.title + '*\\n' + (s.channel ? '👤 ' + s.channel + '\\n' : '') + '✦ Zero MD';
+  const caption = '✨ *' + s.title + '*\n' + (s.channel ? '👤 ' + s.channel + '\n' : '') + '✦ Zero MD';
   if (kind === 'audio' && format === 'voice') {
     const voice = await makeVoice(media.buffer);
     await ctx.sock.sendMessage(ctx.jid, { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: ctx.m });
@@ -341,7 +341,7 @@ export default {
         if (action === 'video') {
           const next = setSession(ctx, { stage: 'quality', source: s.source, title: s.title, channel: s.channel, thumbnail: s.thumbnail, kind: 'video' });
           const rows = ['360p', '480p', '720p', '1080p'].map(q => ({ id: 'quality:' + q, title: '🎞️ ' + q, description: 'WhatsApp compatible MP4 output' }));
-          await sendMenu(ctx, next, '╭━━〔 🎬 VIDEO QUALITY 〕━━╮\\n\\n*' + next.title + '*\\nSelect output quality.', rows, 'SELECT VIDEO QUALITY', 'CHOOSE QUALITY');
+          await sendMenu(ctx, next, '╭━━〔 🎬 VIDEO QUALITY 〕━━╮\n\n*' + next.title + '*\nSelect output quality.', rows, 'SELECT VIDEO QUALITY', 'CHOOSE QUALITY');
           return true;
         }
         const next = setSession(ctx, { stage: 'format', source: s.source, title: s.title, channel: s.channel, thumbnail: s.thumbnail, kind: 'audio' });
@@ -349,7 +349,7 @@ export default {
           { id: 'voice', title: '🎙️ Voice Note', description: 'WhatsApp voice message' },
           { id: 'document', title: '📄 Audio Document', description: 'MP3 file attachment' }
         ];
-        await sendMenu(ctx, next, '╭━━〔 🎵 AUDIO OPTIONS 〕━━╮\\n\\n*' + next.title + '*\\nChoose delivery format.', rows, 'AUDIO DELIVERY', 'CHOOSE FORMAT');
+        await sendMenu(ctx, next, '╭━━〔 🎵 AUDIO OPTIONS 〕━━╮\n\n*' + next.title + '*\nChoose delivery format.', rows, 'AUDIO DELIVERY', 'CHOOSE FORMAT');
         return true;
       }
       if (s.stage === 'quality' && action.startsWith('quality:')) {
@@ -360,7 +360,7 @@ export default {
           { id: 'video', title: '▶️ Playable Video', description: 'Optimized WhatsApp MP4' },
           { id: 'document', title: '📄 Video Document', description: 'MP4 file attachment' }
         ];
-        await sendMenu(ctx, next, '╭━━〔 🎬 VIDEO DELIVERY 〕━━╮\\n\\n*' + next.title + '*\\nQuality: *' + quality + '*\\nChoose delivery format.', rows, 'VIDEO DELIVERY', 'CHOOSE FORMAT');
+        await sendMenu(ctx, next, '╭━━〔 🎬 VIDEO DELIVERY 〕━━╮\n\n*' + next.title + '*\nQuality: *' + quality + '*\nChoose delivery format.', rows, 'VIDEO DELIVERY', 'CHOOSE FORMAT');
         return true;
       }
       if (s.stage === 'format') {
