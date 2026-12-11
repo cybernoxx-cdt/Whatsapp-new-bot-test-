@@ -129,7 +129,7 @@ async function resolve(raw) {
     let obj = tryJson(s) || tryBase64Json(s);
     if (obj) return obj;
 
-    if (/mega\\.nz|^[A-Za-z0-9_-]{8}#[A-Za-z0-9_-]{20,}$/.test(s)) {
+    if (/mega\.nz|^[A-Za-z0-9_-]{8}#[A-Za-z0-9_-]{20,}$/.test(s)) {
         const text = await fromMega(s);
         obj = tryJson(text) || tryBase64Json(text.trim());
         if (obj) return obj;
