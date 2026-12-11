@@ -103,8 +103,31 @@ function launch(session) {
     };
 
     logSession(session.index, 'Starting worker...');
-    const child = spawn(process.execPath, ['index.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['index.js'], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     children.set(session.index, child);
+
+    // The worker must identify its linked WhatsApp account before makeWASocket().
+    // Reserve identities here so two different session exports for one account
+    // can never connect simultaneously and invalidate each other.
+    child.on('message', message => {
+        if (message?.type !== 'session-preflight') return;
+        const fingerprint = String(message.fingerprint || '').toLowerCase();
+        if (!/^[a-f0-9]{16}$/.test(fingerprint)) {
+            child.send?.({ type: 'session-preflight-result', allowed: false });
+            return;
+        }
+        const existing = connectedAccounts.get(fingerprint);
+        if (existing && existing !== session.index) {
+            authBlocked = true;
+            authReason = 'Duplicate WhatsApp account is already reserved by Session ' + existing;
+            status.set(session.index, 'logged_out');
+            logSession(session.index, '⛔ Duplicate account identity detected before socket startup; this session will not connect.');
+            child.send?.({ type: 'session-preflight-result', allowed: false, reason: authReason });
+            return;
+        }
+        connectedAccounts.set(fingerprint, session.index);
+        child.send?.({ type: 'session-preflight-result', allowed: true });
+    });
     startedAt.set(session.index, Date.now());
     lastHeartbeat.set(session.index, Date.now());
     status.set(session.index, 'starting');
