@@ -66,6 +66,7 @@ jobs:
           DNUZ_API_KEY: ${{ secrets.DNUZ_API_KEY }}
           CINESUBZ_API_KEY: ${{ secrets.CINESUBZ_API_KEY }}
           SASA_DEV_API_KEY: ${{ secrets.SASA_DEV_API_KEY }}
+          SHAGGY_API_KEY: ${{ secrets.SHAGGY_API_KEY }}
           WHITE_SHADOW_API_TOKEN: ${{ secrets.WHITE_SHADOW_API_TOKEN }}
           DEEPSEEK_API_TOKEN: ${{ secrets.DEEPSEEK_API_TOKEN }}
           FF_API_TOKEN: ${{ secrets.FF_API_TOKEN }}
@@ -88,7 +89,10 @@ jobs:
             echo "::warning::CINESUBZ_API_KEY is not set — .cz2 plugin will be unavailable until the GitHub Secret is added."
           fi
           if [ -z "$SASA_DEV_API_KEY" ]; then
-            echo "::warning::SASA_DEV_API_KEY is not set — .xnxx and .video plugins will be unavailable until the GitHub Secret is added."
+            echo "::warning::SASA_DEV_API_KEY is not set — .xnxx will be unavailable until the GitHub Secret is added."
+          fi
+          if [ -z "$SHAGGY_API_KEY" ]; then
+            echo "::warning::SHAGGY_API_KEY is not set — .yt search/download will be unavailable until the GitHub Secret is added."
           fi
           echo "✅ Configuration validated"
 
