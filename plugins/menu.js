@@ -153,8 +153,6 @@ export default {
       'Select a category from the native menu below.',
       '',
       '✨ Menu Category Are Loaded Successfully ✨',
-      '',
-      '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'
     ].join('\n');
 
     await sendNativeMenuIntro(sock, jid, m, caption, sections);

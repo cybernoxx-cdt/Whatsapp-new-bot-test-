@@ -46,7 +46,7 @@ export default {
             nativeFlow: [
                 { text: '🏓 Ping Test', id: `${prefix}ping` },
                 { text: '📜 Command Menu', id: `${prefix}menu` },
-                { text: '✨ Elaina Features', id: `${prefix}elaina` },
+                { text: '✨ Zero MD Features', id: `${prefix}features` },
             ],
         }, { quoted: m });
     },

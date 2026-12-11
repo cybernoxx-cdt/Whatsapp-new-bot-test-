@@ -1,10 +1,10 @@
-// Elaina Baileys features: album messages, channel helpers, call links,
+// Zero MD features: album messages, channel helpers, call links,
 // profile photo, and group calls. Owner-only where the action changes the
 // linked account or starts a call.
 import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
 
 const HELP = (prefix) => [
-    '✨ *ELAINA FEATURES*',
+    '✨ *ZERO MD FEATURES*',
     '',
     `▫️ \`${prefix}album <image-url> <image-url> [...]\` — send 2-10 images/videos as one album`,
     `▫️ \`${prefix}channel info <channel-jid>\` — channel metadata`,
@@ -12,7 +12,7 @@ const HELP = (prefix) => [
     `▫️ \`${prefix}calllink audio|video\` — create a WhatsApp call link (owner)`,
     `▫️ \`${prefix}fullpp\` — reply to an image to set the full bot profile photo, no crop (owner)`,
     `▫️ \`${prefix}gcall\` — group call in this group with saved .tourl media (owner)`,
-    `▫️ \`${prefix}elaina\` — this help`,
+    `▫️ \`${prefix}features\` — this help`,
 ].join('\n');
 
 function unwrap(message) {
@@ -52,19 +52,19 @@ async function downloadImage(node) {
 }
 
 export default {
-    name: 'elaina',
+    name: 'features',
     aliases: ['album', 'channel', 'calllink', 'gcall'],
     category: 'tools',
-    desc: 'Elaina features: album, channel, call link, profile photo, group call',
+    desc: 'Zero MD features: album, channel, call link, profile photo, group call',
     ownerOnly: false,
 
     async run(ctx) {
         const { sock, jid, m, args = [], prefix, reply, isOwner, command } = ctx;
-        const action = command === 'elaina' ? String(args[0] || 'help').toLowerCase() : command;
-        const rest = command === 'elaina' ? args.slice(1) : args;
+        const action = command === 'features' ? String(args[0] || 'help').toLowerCase() : command;
+        const rest = command === 'features' ? args.slice(1) : args;
 
         try {
-            if (action === 'help' || action === 'elaina') {
+            if (action === 'help' || action === 'features') {
                 return reply(HELP(prefix));
             }
 
@@ -137,7 +137,7 @@ export default {
 
             return reply(HELP(prefix));
         } catch (error) {
-            return reply('❌ Elaina feature failed: ' + String(error?.message || error).slice(0, 240));
+            return reply('❌ Feature failed: ' + String(error?.message || error).slice(0, 240));
         }
     },
 };
