@@ -1,30 +1,52 @@
 // .check — WhatsApp number ban / status checker
-// Self-contained: talks to WhatsApp's registration "exist" endpoint itself, so it shows the REAL
-// reason when something fails (the library just returns "error" and hides the cause).
+// Primary path (fast, low-risk): in-socket probes over the bot's own session —
+//   batched sock.onWhatsApp() (registry) + sock.getUSyncDevices() (identity keys)
+//   + the public api.whatsapp.com send page (profile photo/name).
+// The unofficial v2/exist registration endpoint + GraphQL appeal status is only
+// a second stage, used when the probes disagree or ban date/appeal details are
+// needed (only exist returns an appeal_token for banned numbers).
 // Usage:  .check 94771234567     |     .check 94771234567,94777654321   (up to 10)
 import * as B from '@rexxhayanasi/elaina-baileys';
 
 const MAX_NUMBERS = 10;
 const ENDPOINT = 'https://v.whatsapp.net/v2/exist';
 const GRAPHQL = 'https://graph.whatsapp.com/graphql';
-const GQL_TOKEN = process.env.WHATSAPP_GQL_TOKEN || 'WA|1015890928915437|3201f239340c1c8ec6262a6dad04200e';
+// Env-only: the previous hardcoded token was published in this public repo.
+const GQL_TOKEN = process.env.WHATSAPP_GQL_TOKEN || '';
 const GQL_DOC = process.env.WHATSAPP_GQL_DOC_ID || '25573756098908502';
-// tried in order if WhatsApp answers "old_version"
+// Current client builds (2.26.x, Oct 2026) — older UAs get "old_version" more often.
 const USER_AGENTS = [
+    'WhatsApp/2.26.41.6 Android/15 Device/Samsung-SM-S938B',
+    'WhatsApp/2.26.20.80 iOS/26.1 Device/Apple-iPhone_17',
     'WhatsApp/2.25.20.78 iOS/18.3.1 Device/Apple-iPhone_15',
-    'WhatsApp/2.24.12.78 iOS/17.5.1 Device/Apple-iPhone_13',
     'WhatsApp/2.24.20.85 Android/13 Device/Samsung-SM-S911B',
-    'WhatsApp/2.23.20.76 Android/12 Device/Google-Pixel_6',
 ];
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const CHECK_COOLDOWN_MS = 30000;
-let lastCheckAt = 0;
+
+// --- Caching / throttling (replaces the old global 30s cooldown) ---
+// Per-number result cache: banned 24h, active 6h, errors 10 min.
+const resultCache = new Map(); // digits -> { at, ttlMs, result }
+const inflight = new Map(); // digits -> Promise
+const senderCooldown = new Map(); // sender -> last check at
+const SENDER_COOLDOWN_MS = 10000;
+let existLockoutUntil = 0;
+let existLockoutMs = 5 * 60 * 1000;
 
 const TWO = new Set('20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98'.split(' '));
 function splitNumber(digits) {
     if (digits[0] === '1' || digits[0] === '7') return { cc: digits[0], nn: digits.slice(1) };
     if (TWO.has(digits.slice(0, 2))) return { cc: digits.slice(0, 2), nn: digits.slice(2) };
     return { cc: digits.slice(0, 3), nn: digits.slice(3) };
+}
+
+// One stable identity per process for the exist fallback — a fresh random
+// identity on every check is exactly what registration abuse detection flags.
+let stableCreds = null;
+function getFallbackCreds(sock) {
+    const real = sock?.authState?.creds;
+    if (real?.noiseKey?.public && real?.signedIdentityKey?.public) return real;
+    stableCreds ||= B.initAuthCreds();
+    return stableCreds;
 }
 
 function buildQuery(creds, cc, nn) {
@@ -45,7 +67,7 @@ function buildQuery(creds, cc, nn) {
 }
 
 async function banDetails(token) {
-    if (!GQL_TOKEN || !GQL_DOC) return null; // env takes precedence; original value is the fallback
+    if (!GQL_TOKEN || !GQL_DOC) return null;
     try {
         const res = await fetch(GRAPHQL, {
             method: 'POST',
@@ -61,27 +83,23 @@ async function banDetails(token) {
     } catch { return null; }
 }
 
-async function checkNumber(raw) {
-    const digits = String(raw).replace(/\D/g, '');
+// Second stage only: v2/exist. Returns null when the endpoint is locked out.
+async function existCheck(sock, digits) {
+    if (Date.now() < existLockoutUntil) return null;
     const { cc, nn } = splitNumber(digits);
     const out = { number: '+' + digits, status: 'error', detail: '', ban: null };
-    const creds = B.initAuthCreds();
-    const qs = buildQuery(creds, cc, nn);
-
+    const qs = buildQuery(getFallbackCreds(sock), cc, nn);
     for (const ua of USER_AGENTS) {
         let res, json;
         try {
             res = await fetch(`${ENDPOINT}?${qs}`, { headers: { 'User-Agent': ua, Accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
             json = await res.json().catch(() => null);
         } catch (e) {
-            const code = e?.cause?.code || e?.cause?.message || e?.message || 'network error';
-            out.detail = `Network: ${code} (the server may not be able to reach v.whatsapp.net)`;
+            out.detail = `Network: ${e?.cause?.code || e?.message || 'network error'}`;
             return out;
         }
         if (!json) { out.detail = `HTTP ${res.status}, response was not JSON`; continue; }
-
-        if (json.reason === 'old_version') { out.detail = 'old_version'; continue; } // try next user-agent
-
+        if (json.reason === 'old_version') { out.detail = 'old_version'; continue; }
         if (json.appeal_token) {
             const d = await banDetails(json.appeal_token);
             const permanent = d?.status === 'BANNED';
@@ -96,14 +114,87 @@ async function checkNumber(raw) {
             return out;
         }
         if (json.custom_block_screen) { out.status = 'blocked'; return out; }
-        if (json.reason === 'temporarily_unavailable') { out.status = 'rate_limited'; return out; }
-        if (json.reason === 'incorrect' || (res.ok && ['ok', 'sent'].includes(json.status))) { out.status = 'active'; return out; }
-        if (json.reason === 'no_routes' || json.reason === 'too_recent' || json.reason === 'too_many') { out.status = 'rate_limited'; out.detail = json.reason; return out; }
-
+        if (['temporarily_unavailable', 'no_routes', 'too_recent', 'too_many'].includes(json.reason)) {
+            out.status = 'rate_limited'; out.detail = json.reason;
+            existLockoutUntil = Date.now() + existLockoutMs;
+            existLockoutMs = Math.min(30 * 60 * 1000, existLockoutMs * 3);
+            return out;
+        }
+        if (json.reason === 'incorrect' || (res.ok && ['ok', 'sent'].includes(json.status))) {
+            existLockoutMs = 5 * 60 * 1000;
+            out.status = 'active'; return out;
+        }
         out.detail = `reason=${json.reason || '-'} status=${json.status || '-'} http=${res.status}`;
         return out;
     }
     return out;
+}
+
+// Public send page: active numbers show a real name + profile photo,
+// banned numbers show the generic page. Plain public fetch, no auth.
+async function sendPageProfile(digits) {
+    try {
+        const res = await fetch(`https://api.whatsapp.com/send?phone=${digits}`, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36' },
+            signal: AbortSignal.timeout(8000),
+        });
+        const html = await res.text();
+        const title = (html.match(/<meta property="og:title" content="([^"]*)"/) || [])[1] || '';
+        const image = (html.match(/<meta property="og:image" content="([^"]*)"/) || [])[1] || '';
+        const hasPhoto = /pps\.whatsapp\.net|pp\.whatsapp\.net/.test(image);
+        const hasName = title && !/^(Share on WhatsApp|WhatsApp)$/i.test(title.trim());
+        return { hasPhoto, hasName, title };
+    } catch { return { hasPhoto: false, hasName: false, title: '' }; }
+}
+
+async function checkNumber(sock, digits) {
+    const cached = resultCache.get(digits);
+    if (cached && Date.now() - cached.at < cached.ttlMs) {
+        return { ...cached.result, cached: true };
+    }
+    if (inflight.has(digits)) return inflight.get(digits);
+    const job = (async () => {
+        const jid = digits + '@s.whatsapp.net';
+        const out = { number: '+' + digits, status: 'error', detail: '', ban: null, confidence: '' };
+        let exists = null, devices = 0;
+        try {
+            const [onWa, devs, page] = await Promise.all([
+                sock?.onWhatsApp?.(jid).catch(() => null),
+                sock?.getUSyncDevices?.([jid], true, false).catch(() => null),
+                sendPageProfile(digits),
+            ]);
+            exists = Array.isArray(onWa) ? Boolean(onWa[0]?.exists) : null;
+            devices = Array.isArray(devs) ? devs.length : 0;
+            // Verdict rules (registry + identity keys + public profile):
+            if (exists === true && devices >= 1) { out.status = 'active'; out.confidence = 'high'; }
+            else if (exists === true) { out.status = 'active'; out.confidence = 'medium'; out.detail = 'Registry says active; no device keys returned.'; }
+            else if (exists === false && devices >= 2) { out.status = 'active'; out.confidence = 'medium'; out.detail = 'Registry lag suspected — 2+ live devices.'; }
+            else if (exists === false && (page.hasPhoto || page.hasName)) { out.status = 'active'; out.confidence = 'medium'; out.detail = 'Public profile is visible.'; }
+            else if (exists === false && devices === 0) {
+                // Likely banned — confirm + get ban details from exist (2nd stage).
+                const second = await existCheck(sock, digits);
+                if (second) {
+                    if (second.status === 'banned') { Object.assign(out, second, { confidence: 'high' }); }
+                    else if (second.status === 'active') { out.status = 'active'; out.confidence = 'high'; out.detail = 'Confirmed by registration endpoint.'; }
+                    else if (second.status === 'rate_limited') { out.status = 'rate_limited'; out.detail = second.detail || 'Registration endpoint throttled — try again later.'; }
+                    else { out.status = 'banned'; out.confidence = 'medium'; out.detail = 'No registry record, no devices, no public profile.'; }
+                } else {
+                    out.status = 'banned'; out.confidence = 'medium';
+                    out.detail = 'No registry record, no devices, no public profile. (Registration endpoint cooling down — ban date unavailable right now.)';
+                }
+            } else {
+                out.status = 'error'; out.detail = 'Probes disagreed — try again.';
+            }
+        } catch (e) {
+            out.detail = e?.message || 'check failed';
+        }
+        const ttl = out.status === 'banned' ? 24 * 3600 * 1000 : out.status === 'active' ? 6 * 3600 * 1000 : 10 * 60 * 1000;
+        resultCache.set(digits, { at: Date.now(), ttlMs: ttl, result: { ...out } });
+        if (resultCache.size > 500) resultCache.clear();
+        return out;
+    })();
+    inflight.set(digits, job);
+    try { return await job; } finally { inflight.delete(digits); }
 }
 
 const STATUS_TEXT = {
@@ -116,6 +207,7 @@ const STATUS_TEXT = {
 
 function format(r) {
     const l = [`📞 *${r.number}*`, `📊 ${STATUS_TEXT[r.status]}`];
+    if (r.confidence) l.push(`🎯 Confidence: ${r.confidence}${r.cached ? ' (cached)' : ''}`);
     if (r.ban) {
         l.push(`⛔ Type: ${r.ban.type}`);
         if (r.ban.violation) l.push(`📄 Violation type: ${r.ban.violation}`);
@@ -133,21 +225,26 @@ export default {
     desc: 'Check if a WhatsApp number is banned',
     ownerOnly: true,
 
-    async run({ text, reply, prefix, config }) {
+    async run({ sock, m, text, reply, prefix, config }) {
         const numbers = [...new Set(
             String(text || '').split(/[\s,;]+/).map(x => x.replace(/\D/g, '')).filter(x => x.length >= 8 && x.length <= 15)
         )];
-        if (Date.now() - lastCheckAt < CHECK_COOLDOWN_MS) return reply(`⏳ *.check* is rate-limited. Please wait ${Math.ceil((CHECK_COOLDOWN_MS - (Date.now() - lastCheckAt)) / 1000)}s before the next check — this endpoint is an unofficial WhatsApp registration endpoint and heavy use risks rate-limiting the bot's IP.`);
-        lastCheckAt = Date.now();
         if (!numbers.length) return reply(`🔍 *Ban Check*\n\n\`${prefix}check 94771234567\`\n\`${prefix}check 94771234567,94777654321\`\n\nGive the number with country code, without "+".`);
         if (numbers.length > MAX_NUMBERS) return reply(`❌ Maximum ${MAX_NUMBERS} numbers at a time.`);
+        // Per-sender cooldown (10s), checked AFTER validation — a bare .check
+        // no longer burns the cooldown for everyone.
+        const sender = String(m?.key?.participant || m?.key?.remoteJid || 'unknown');
+        const last = senderCooldown.get(sender) || 0;
+        if (Date.now() - last < SENDER_COOLDOWN_MS) {
+            return reply(`⏳ Please wait ${Math.ceil((SENDER_COOLDOWN_MS - (Date.now() - last)) / 1000)}s before the next check.`);
+        }
+        senderCooldown.set(sender, Date.now());
 
         await reply(`🔍 Checking ${numbers.length} number${numbers.length > 1 ? 's' : ''}...`);
         const out = [];
         for (const n of numbers) {
-            try { out.push(format(await checkNumber(n))); }
+            try { out.push(format(await checkNumber(sock, n))); }
             catch (e) { out.push(`📞 *+${n}*\n❌ ${e?.message || 'check failed'}`); }
-            if (numbers.length > 1) await sleep(1500);
         }
         await reply(`╭━━〔 ✦ BAN CHECK 〕━━╮\n\n${out.join('\n\n')}\n\n╰━━━━━━━━━━━━━━━╯\n> ✦ ${config.botName}`);
     },
