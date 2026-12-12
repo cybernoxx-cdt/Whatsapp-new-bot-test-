@@ -1440,6 +1440,7 @@ function extractCommandText(message) {
         '';
 }
 
+const LID_PN_CACHE = new Map();
 function senderNumbers(m) {
     const key = m.key || {};
     const candidates = [
@@ -1521,8 +1522,13 @@ async function executeCommand(sock, m) {
         const lidCandidates = [m.key?.participant, m.key?.participantAlt, m.key?.remoteJid, m.key?.remoteJidAlt, m.participant, m.sender]
             .filter(v => typeof v === 'string' && v.endsWith('@lid'));
         for (const lid of [...new Set(lidCandidates)]) {
-            const pn = await sock.signalRepository?.lidMapping?.getPNForLID?.(lid);
-            const num = clean(String(pn || '').split('@')[0].split(':')[0]);
+            let num = LID_PN_CACHE.get(lid);
+            if (num === undefined) {
+                const pn = await sock.signalRepository?.lidMapping?.getPNForLID?.(lid);
+                num = clean(String(pn || '').split('@')[0].split(':')[0]) || null;
+                if (LID_PN_CACHE.size > 5000) LID_PN_CACHE.clear();
+                LID_PN_CACHE.set(lid, num);
+            }
             if (num && !senders.includes(num)) senders.push(num);
         }
     } catch {}
@@ -1568,10 +1574,9 @@ async function executeCommand(sock, m) {
     if (trimmed && !trimmed.toLowerCase().startsWith(prefix)) {
         // Self mode: non-owners get no response at all, not even through
         // plain-text selection replies.
-        if (!isOwner && BOT_MODE === 'self') {
-            console.log(`${SESSION_LABEL} 🔇 Self mode: dropped non-owner message from ${m.key?.remoteJid || '?'} (senders=${senders.join(',') || 'none'})`);
-            return;
-        }
+        // Self mode: silently drop non-owner plain messages — no log line
+        // (every group chat message was spamming the log).
+        if (!isOwner && BOT_MODE === 'self') return;
         // Route plain-text selections to every plugin that owns an active
         // conversation (CineSubz and other active catalog plugins).
         const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: m });
