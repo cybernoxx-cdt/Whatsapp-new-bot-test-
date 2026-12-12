@@ -99,7 +99,7 @@ async function existCheck(sock, digits) {
             return out;
         }
         if (!json) { out.detail = `HTTP ${res.status}, response was not JSON`; continue; }
-        if (json.reason === 'old_version') { out.detail = 'old_version'; continue; }
+        if (json.reason === 'old_version') { out.status = 'endpoint_dead'; out.detail = 'old_version'; return out; }
         if (json.appeal_token) {
             const d = await banDetails(json.appeal_token);
             const permanent = d?.status === 'BANNED';
@@ -175,6 +175,14 @@ async function checkNumber(sock, digits) {
                 if (second.status === 'banned') { Object.assign(out, second, { confidence: 'high' }); }
                 else if (second.status === 'active') { out.status = 'active'; out.confidence = 'high'; out.detail = 'Confirmed by registration endpoint.'; }
                 else if (second.status === 'blocked') { out.status = 'blocked'; out.confidence = 'high'; }
+                else if (second.status === 'endpoint_dead') {
+                    // v2/exist rejects every client version from this runner —
+                    // it cannot confirm anything. Fall back to probes, low
+                    // confidence, and say so plainly.
+                    if (exists === true && devices >= 1) { out.status = 'active'; out.confidence = 'low'; out.detail = 'Registration endpoint rejects this client (old_version) — probes only, could be banned.'; }
+                    else if (exists === false && devices === 0) { out.status = 'banned'; out.confidence = 'low'; out.detail = 'No registry record, no devices, no public profile (endpoint dead).'; }
+                    else { out.status = 'error'; out.detail = 'Registration endpoint unavailable (old_version) and probes disagreed.'; }
+                }
                 else if (second.status === 'rate_limited') {
                     // Fall back to probes, but NEVER claim high confidence:
                     // probes alone misread banned numbers as active.
@@ -191,7 +199,9 @@ async function checkNumber(sock, digits) {
         } catch (e) {
             out.detail = e?.message || 'check failed';
         }
-        const ttl = out.status === 'banned' ? 24 * 3600 * 1000 : out.status === 'active' ? 6 * 3600 * 1000 : 10 * 60 * 1000;
+        const ttl = out.confidence === 'low' ? 10 * 60 * 1000
+            : out.status === 'banned' ? 24 * 3600 * 1000
+            : out.status === 'active' ? 6 * 3600 * 1000 : 10 * 60 * 1000;
         resultCache.set(digits, { at: Date.now(), ttlMs: ttl, result: { ...out } });
         if (resultCache.size > 500) resultCache.clear();
         return out;
