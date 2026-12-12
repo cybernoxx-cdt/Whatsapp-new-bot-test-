@@ -54,7 +54,7 @@ export default {
    const weapons = Array.isArray(equipped.weapon_skins) ? equipped.weapon_skins : [];
 
    const lines = [
-    '🎮 *FREE FIRE PLAYER INFO*',
+    '╭━━━〔 🎮 𝗙𝗥𝗘𝗘 𝗙𝗜𝗥𝗘 𝗣𝗟𝗔𝗬𝗘𝗥 𝗜𝗡𝗙𝗢 〕━━━╮',
     '',
     '👤 *Nickname:* ' + safe(account.nickname),
     '🆔 *UID:* ' + safe(data.uid, uid),
@@ -114,15 +114,15 @@ export default {
     lines.push('', '🖼️ *PROFILE ALBUM:* ' + imageItems.length + ' images');
    }
 
-   await reply(lines.join('\\n'));
+   await reply(lines.join('\n'));
 
    if (imageItems.length) {
-    const albumCaption = '🎮 *FREE FIRE PROFILE ALBUM*\\n'
-     + '👤 ' + safe(account.nickname) + '\\n'
-     + '🆔 UID: ' + safe(data.uid, uid) + '\\n'
+    const albumCaption = '🎮 *FREE FIRE PROFILE ALBUM*\n'
+     + '👤 ' + safe(account.nickname) + '\n'
+     + '🆔 UID: ' + safe(data.uid, uid) + '\n'
      + '🌍 ' + safe(account.region) + ' • Level ' + safe(account.level)
-     + '\\n\\n> ✦ Zero MD';
-    imageItems[0].caption = albumCaption + '\\n\\n' + imageItems[0].caption;
+     + '\n\n> ✦ Zero MD';
+    imageItems[0].caption = albumCaption + '\n\n' + imageItems[0].caption;
 
     const downloaded = await Promise.all(imageItems.slice(0, 15).map(async item => {
      try {

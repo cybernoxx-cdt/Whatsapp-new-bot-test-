@@ -802,6 +802,17 @@ async function armAutoHangup(call, file, label, startNow = false) {
         clearTimers();
     });
 
+    // Answered-but-stuck-on-Connecting watchdog: ringing fired (preaccept)
+    // but the call never became Active (relay/media never opened).
+    if (!startNow) {
+        call.once('ringing', () => {
+            setTimeout(() => {
+                if (!finished && call.state !== undefined && Number(call.state) !== 6) {
+                    console.log(`⚠️ ${label}: ringing but never connected (state=${call.state}) — relay/media path did not open`);
+                }
+            }, 45000).unref?.();
+        });
+    }
     // If the remote party never answers, release the call slot.
     if (!startNow) {
         answerTimer = setTimeout(() => {
@@ -1303,10 +1314,15 @@ ${texts.footer}`);
             };
             call.on('ringing', () => { void setLive(`📳 +${number} — ringing`); });
             call.on('connected', () => { void setLive(`✅ +${number} — answered / connected`); });
+            let answered = false;
+            call.on('connected', () => { answered = true; });
             call.on('ended', reason => {
                 const detail = String(reason?.reason || reason?.status || reason || '').toLowerCase();
                 const declined = /reject|declin|busy|refus/.test(detail);
-                void setLive(`${declined ? '🚫' : '📴'} +${number} — ${declined ? 'declined' : 'ended'}${detail ? ' (' + detail.slice(0, 70) + ')' : ''}`, true);
+                const elsewhere = /elsewhere/.test(detail);
+                const noAnswer = !answered && /timeout|no.?answer|unanswered|ended|remote_end/.test(detail);
+                const label = declined ? 'declined' : elsewhere ? 'answered on another device' : noAnswer ? 'no answer' : 'ended';
+                void setLive(`${declined ? '🚫' : '📴'} +${number} — ${label}${detail ? ' (' + detail.slice(0, 70) + ')' : ''}`, true);
             });
             call.on('rejected', reason => { void setLive(`🚫 +${number} — declined${reason ? ' (' + String(reason).slice(0, 70) + ')' : ''}`, true); });
             call.on('declined', reason => { void setLive(`🚫 +${number} — declined${reason ? ' (' + String(reason).slice(0, 70) + ')' : ''}`, true); });
