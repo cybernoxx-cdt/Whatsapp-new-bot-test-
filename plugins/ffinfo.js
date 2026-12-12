@@ -184,6 +184,7 @@ export default {
       await reply('⚠️ Player details loaded, but the image host did not provide any valid profile images.');
      }
     }
+   }
    return;
   } catch (error) {
    const message = error?.name === 'TimeoutError' || error?.name === 'AbortError'
