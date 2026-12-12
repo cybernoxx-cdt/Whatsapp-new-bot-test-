@@ -893,7 +893,7 @@ async function saveSession() {
         );
         lastSavedDigest = digest;
         lastSaveAt = Date.now();
-        if (Date.now() - lastSaveLogAt >= 60000) {
+        if (Date.now() - lastSaveLogAt >= 600000) {
             console.log('💾 Session saved to MongoDB');
             lastSaveLogAt = Date.now();
         }

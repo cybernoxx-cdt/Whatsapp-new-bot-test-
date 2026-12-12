@@ -127,7 +127,13 @@ function trimCache() {
   }
 }
 
+let lastAntideleteWarnAt = 0;
 async function downloadMedia(node, type) {
+  // Media without a media key can never decrypt (deleted/stale or a
+  // protocol-only message): skip silently instead of logging bad-decrypt.
+  if (!node?.mediaKey || (typeof node.mediaKey === 'string' && !node.mediaKey.length)) {
+    throw Object.assign(new Error('No media key'), { silent: true });
+  }
   if (!node?.url && !node?.directPath) throw new Error('No media download path');
   const stream = await downloadContentFromMessage(node, type);
   const chunks = [];
@@ -187,7 +193,10 @@ async function cacheMessage(sock, message) {
       }
     }).catch(error => {
       record.mediaError = clean(error?.message || 'Media download failed', 160);
-      console.log('[ANTIDELETE] Media cache failed:', record.mediaError);
+      if (!error?.silent && Date.now() - lastAntideleteWarnAt > 300000) {
+        lastAntideleteWarnAt = Date.now();
+        console.log('[ANTIDELETE] Media cache failed:', record.mediaError);
+      }
     });
   }
   trimCache();
