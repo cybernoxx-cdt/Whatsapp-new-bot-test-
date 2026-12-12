@@ -17,6 +17,7 @@ body { margin: 0; background: transparent; font-family: -apple-system, BlinkMacS
 .stat-pill .lbl{ font-size:8px; letter-spacing:1px; color:#64748b; text-transform:uppercase; font-weight:700; }
 .stat-pill .val{ font-size:13px; font-weight:900; color:#fff; font-variant-numeric: tabular-nums; }
 #game-container { position: relative; width: 100%; height: 300px; border-radius: 14px; overflow: hidden; border: 2px solid #1e293b; box-shadow: inset 0 0 30px rgba(0,0,0,0.6); }
+.pause-btn { position: absolute; top: 8px; right: 8px; z-index: 5; width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.3); background: rgba(0,0,0,0.45); color: #fff; font-size: 15px; line-height: 1; cursor: pointer; }
 canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-action: none; }
 .tap-hint { margin-top: 10px; text-align: center; font-size: 10px; color: #64748b; letter-spacing: 2px; font-weight: 800; text-transform: uppercase; padding: 8px; background: rgba(0,0,0,0.3); border-radius: 10px; }
 .credit-bar { margin-top: 10px; text-align: center; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; color: #94a3b8; text-transform: uppercase; border-top: 1px dashed rgba(255,255,255,0.12); padding-top: 8px; }
@@ -40,10 +41,12 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
       <div class="stat-pill"><div class="lbl">Speed</div><div class="val" id="speedStat">1.0x</div></div>
       <div class="stat-pill"><div class="lbl">Distance</div><div class="val" id="distStat">0m</div></div>
       <div class="stat-pill"><div class="lbl">Time</div><div class="val" id="timeStat">0s</div></div>
+      <div class="stat-pill"><div class="lbl">Coins</div><div class="val" id="coinStat">0 🪙</div></div>
     </div>
 
     <div id="game-container">
       <canvas id="c"></canvas>
+      <button id="pauseBtn" class="pause-btn" type="button">⏸</button>
     </div>
 
     <div class="tap-hint">👆 TAP SCREEN TO JUMP</div>
@@ -63,6 +66,8 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
   var speedStatEl = document.getElementById('speedStat');
   var distStatEl = document.getElementById('distStat');
   var timeStatEl = document.getElementById('timeStat');
+  var coinStatEl = document.getElementById('coinStat');
+  var pauseBtn = document.getElementById('pauseBtn');
 
   var W = 360;
   var H = 300;
@@ -90,6 +95,16 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
   var frame = 0;
   var shake = 0;
   var flashAlpha = 0;
+
+  // Pause + coins + auto day/night cycle
+  var paused = false;
+  var coins = [];
+  var coinCount = 0;
+  var coinSpawnIn = 140;
+  var cycleT = 0;      // seconds of day/night cycle (60s loop)
+  var nightF = 0;      // 0 = day, 1 = night (smooth)
+  var stars = [];
+  for (var si = 0; si < 42; si++) stars.push({ x: Math.random() * W, y: 8 + Math.random() * 110, r: 0.6 + Math.random() * 1.3, ph: Math.random() * 6.28 });
 
   try { best = parseInt(localStorage.getItem('dino_best_v2') || '0', 10) || 0; } catch(e){}
   bestEl.textContent = 'HI ' + String(best).padStart(5, '0');
@@ -149,6 +164,14 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
     dino.vy = 0;
     dino.onGround = true;
     dino.dead = false;
+    coins = [];
+    coinCount = 0;
+    coinSpawnIn = 140;
+    cycleT = 0;
+    nightF = 0;
+    paused = false;
+    pauseBtn.textContent = '⏸';
+    coinStatEl.textContent = '0 🪙';
     scoreEl.textContent = '00000';
     distStatEl.textContent = '0m';
     timeStatEl.textContent = '0s';
@@ -156,6 +179,7 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
   }
 
   function jump() {
+    if (paused) return;
     if (gameOver) { reset(); return; }
     if (!started) { started = true; }
     if (dino.onGround) {
@@ -208,12 +232,51 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
     ctx.fillRect(x, y, w, h);
   }
 
+  // ── Day/night palettes (auto cycle, no manual toggle) ──
+  var SKY_DAY = [247, 247, 247], SKY_NIGHT = [15, 23, 42];
+  var INK_DAY = [83, 83, 83], INK_NIGHT = [226, 232, 240];
+  var CLOUD_DAY = [200, 200, 200], CLOUD_NIGHT = [71, 85, 105];
+  var DOT_DAY = [153, 153, 153], DOT_NIGHT = [100, 116, 139];
+  var SUB_DAY = [115, 115, 115], SUB_NIGHT = [148, 163, 184];
+  function mix3(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
+  function rgb(c) { return 'rgb(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ')'; }
+  function rgba(c, a) { return 'rgba(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ',' + a + ')'; }
+  function skyColor() { return mix3(SKY_DAY, SKY_NIGHT, nightF); }
+  function inkColor() { return mix3(INK_DAY, INK_NIGHT, nightF); }
+  function subColor() { return mix3(SUB_DAY, SUB_NIGHT, nightF); }
+  function cloudColor() { return mix3(CLOUD_DAY, CLOUD_NIGHT, nightF); }
+  function dotColor() { return mix3(DOT_DAY, DOT_NIGHT, nightF); }
+
+  // ── Coins in a row along the track ──
+  function spawnCoinRow() {
+    var n = 5 + Math.floor(Math.random() * 3);
+    var arc = Math.random() < 0.5;
+    for (var i = 0; i < n; i++) {
+      coins.push({
+        x: W + 20 + i * 26,
+        y: GROUND_Y - 16 - (arc ? Math.sin(i / (n - 1) * Math.PI) * 26 : 0),
+        got: false
+      });
+    }
+  }
+
+  function drawCoin(cn) {
+    var spin = Math.abs(Math.cos(frame * 0.08 + cn.x * 0.02));
+    var rx = Math.max(2, 9 * spin);
+    ctx.fillStyle = '#b45309';
+    ctx.beginPath(); ctx.ellipse(cn.x, cn.y, rx + 1.5, 10.5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath(); ctx.ellipse(cn.x, cn.y, rx, 9, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fde68a';
+    ctx.beginPath(); ctx.ellipse(cn.x - 2, cn.y - 3, Math.max(1, rx * 0.45), 3.5, 0, 0, Math.PI * 2); ctx.fill();
+  }
+
   function drawDino() {
     var x = Math.floor(dino.x);
     var y = Math.floor(dino.y);
 
-    // Chrome dino color: #535353
-    ctx.fillStyle = '#535353';
+    // Chrome dino color (follows day/night)
+    ctx.fillStyle = rgb(inkColor());
 
     // Running frame (legs)
     var legFrame = Math.floor(frame / 6) % 2;
@@ -239,21 +302,21 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
     // Eye (white background cut-out then dark pupil)
     if (blink) {
       // Closed eye — horizontal line
-      ctx.fillStyle = '#f7f7f7';
+      ctx.fillStyle = rgb(skyColor());
       px(x + 34, y + 8, 4, 1);
-      ctx.fillStyle = '#535353';
+      ctx.fillStyle = rgb(inkColor());
     } else {
       // Open eye — white square then black dot
       ctx.fillStyle = '#f7f7f7';
       px(x + 33, y + 7, 5, 5);
-      ctx.fillStyle = '#535353';
+      ctx.fillStyle = rgb(inkColor());
       px(x + 35, y + 8, 2, 3);
       // Mouth (line under eye)
       px(x + 38, y + 12, 5, 1);
     }
 
     // Legs (animated)
-    ctx.fillStyle = '#535353';
+    ctx.fillStyle = rgb(inkColor());
     if (dino.onGround) {
       if (legFrame === 0) {
         // Leg 1 down, leg 2 up
@@ -282,7 +345,7 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
   }
 
   function drawObstacle(o) {
-    ctx.fillStyle = '#535353';
+    ctx.fillStyle = rgb(inkColor());
 
     if (o.type === 'cactus_small') {
       // Single small cactus
@@ -337,16 +400,48 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
   }
 
   function drawGround() {
-    // Sky (Chrome dino is white/light)
-    ctx.fillStyle = '#f7f7f7';
+    // Sky (auto day/night cycle)
+    ctx.fillStyle = rgb(skyColor());
     ctx.fillRect(0, 0, W, H);
+
+    // Stars + moon at night
+    if (nightF > 0.05) {
+      for (var s2 = 0; s2 < stars.length; s2++) {
+        var st = stars[s2];
+        ctx.globalAlpha = nightF * (0.4 + 0.6 * Math.abs(Math.sin(frame * 0.03 + st.ph)));
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = nightF;
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath(); ctx.arc(W - 48, 42, 14, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(148,163,184,0.8)';
+      ctx.beginPath(); ctx.arc(W - 53, 38, 3, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(W - 43, 47, 2, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    // Sun by day
+    if (nightF < 0.95) {
+      ctx.globalAlpha = 1 - nightF;
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath(); ctx.arc(W - 48, 42, 14, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fde68a';
+      ctx.beginPath(); ctx.arc(W - 48, 42, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    // Warm dusk tint mid-transition
+    var dusk = 4 * nightF * (1 - nightF);
+    if (dusk > 0.02) {
+      ctx.fillStyle = 'rgba(255,120,40,' + (0.10 * dusk).toFixed(3) + ')';
+      ctx.fillRect(0, 0, W, H);
+    }
 
     // Clouds
     for (var ci = 0; ci < clouds.length; ci++) {
       var cl = clouds[ci];
-      if (!gameOver && started) cl.x -= cl.spd * (speed / baseSpeed);
+      if (!gameOver && started && !paused) cl.x -= cl.spd * (speed / baseSpeed);
       if (cl.x + cl.w < -10) { cl.x = W + 20; cl.y = 20 + Math.random() * 70; }
-      ctx.fillStyle = '#c8c8c8';
+      ctx.fillStyle = rgb(cloudColor());
       // Pixel cloud
       ctx.beginPath();
       ctx.ellipse(cl.x, cl.y, cl.w * 0.5, 6, 0, 0, Math.PI * 2);
@@ -357,11 +452,11 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
     }
 
     // Ground line
-    ctx.fillStyle = '#535353';
+    ctx.fillStyle = rgb(inkColor());
     ctx.fillRect(0, GROUND_Y, W, 2);
 
     // Ground dots (moving)
-    if (!gameOver && started) {
+    if (!gameOver && started && !paused) {
       for (var gi = 0; gi < groundDots.length; gi++) {
         var g = groundDots[gi];
         g.x -= speed;
@@ -371,7 +466,7 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
         }
       }
     }
-    ctx.fillStyle = '#999';
+    ctx.fillStyle = rgb(dotColor());
     for (var gi2 = 0; gi2 < groundDots.length; gi2++) {
       var g2 = groundDots[gi2];
       ctx.fillRect(Math.floor(g2.x), Math.floor(g2.y), Math.floor(g2.size * 3), Math.floor(g2.size));
@@ -407,7 +502,10 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
 
     drawGround();
 
-    if (started && !gameOver) {
+    if (started && !gameOver && !paused) {
+      // Auto day/night cycle: 60s loop, smooth sine fade
+      cycleT += 1 / 60;
+      nightF = 0.5 - 0.5 * Math.cos(2 * Math.PI * cycleT / 60);
       speed = baseSpeed + Math.min(score / 500, 6);
       speedStatEl.textContent = (speed / baseSpeed).toFixed(1) + 'x';
       score += 1;
@@ -455,12 +553,19 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
         spawnObstacle();
         spawnCounter = 0;
       }
+
+      // Spawn coin rows along the track
+      coinSpawnIn--;
+      if (coinSpawnIn <= 0) {
+        spawnCoinRow();
+        coinSpawnIn = 220 + Math.floor(Math.random() * 260);
+      }
     }
 
     // Draw obstacles
     for (var oi = obstacles.length - 1; oi >= 0; oi--) {
       var o = obstacles[oi];
-      if (!gameOver && started) o.x -= speed;
+      if (!gameOver && started && !paused) o.x -= speed;
       drawObstacle(o);
 
       // Collision
@@ -485,6 +590,33 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
       }
 
       if (o.x < -60) obstacles.splice(oi, 1);
+    }
+
+    // Coins: move, draw, collect
+    for (var ci = coins.length - 1; ci >= 0; ci--) {
+      var cn = coins[ci];
+      if (!gameOver && started && !paused) cn.x -= speed;
+      if (!cn.got) {
+        drawCoin(cn);
+        var dcx = dino.x + 22, dcy = dino.y + 22;
+        var cdx = cn.x - dcx, cdy = cn.y - dcy;
+        if (cdx * cdx + cdy * cdy < 28 * 28) {
+          cn.got = true;
+          coinCount++;
+          score += 25;
+          coinStatEl.textContent = coinCount + ' 🪙';
+          for (var sp = 0; sp < 8; sp++) {
+            particles.push({
+              x: cn.x, y: cn.y,
+              vx: (Math.random() - 0.5) * 4,
+              vy: -Math.random() * 3,
+              life: 1, size: 1 + Math.random() * 2,
+              color: '#fbbf24'
+            });
+          }
+        }
+      }
+      if (cn.x < -20) coins.splice(ci, 1);
     }
 
     // Draw dino
@@ -515,41 +647,57 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
 
     // Start screen
     if (!started) {
-      ctx.fillStyle = 'rgba(247,247,247,0.85)';
+      ctx.fillStyle = rgba(skyColor(), 0.85);
       ctx.fillRect(-10, -10, W + 20, H + 20);
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#535353';
+      ctx.fillStyle = rgb(inkColor());
       ctx.font = '900 24px monospace';
       ctx.fillText('DINO RUNNER', W / 2, H / 2 - 20);
-      ctx.fillStyle = '#535353';
+      ctx.fillStyle = rgb(inkColor());
       ctx.font = '900 13px sans-serif';
       ctx.fillText('TAP TO START', W / 2, H / 2 + 10);
-      ctx.fillStyle = '#737373';
+      ctx.fillStyle = rgb(subColor());
       ctx.font = '600 10px sans-serif';
-      ctx.fillText('Jump over cacti · Tap screen to jump', W / 2, H / 2 + 32);
+      ctx.fillText('Jump over cacti · Collect coins · Tap to jump', W / 2, H / 2 + 32);
+    }
+
+    // Paused overlay
+    if (paused && started && !gameOver) {
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(-10, -10, W + 20, H + 20);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 22px monospace';
+      ctx.fillText('PAUSED', W / 2, H / 2 - 5);
+      ctx.font = '700 12px sans-serif';
+      ctx.fillText('Tap ▶ to resume', W / 2, H / 2 + 20);
     }
 
     // Game over screen
     if (gameOver) {
-      ctx.fillStyle = 'rgba(247,247,247,0.9)';
+      ctx.fillStyle = rgba(skyColor(), 0.9);
       ctx.fillRect(-10, -10, W + 20, H + 20);
 
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#535353';
+      ctx.fillStyle = rgb(inkColor());
       ctx.font = '900 22px monospace';
       ctx.fillText('G A M E  O V E R', W / 2, H / 2 - 35);
 
-      ctx.fillStyle = '#535353';
+      ctx.fillStyle = rgb(inkColor());
       ctx.font = '900 15px monospace';
       ctx.fillText('Score: ' + score, W / 2, H / 2 - 5);
 
-      ctx.fillStyle = '#737373';
+      ctx.fillStyle = rgb(subColor());
       ctx.font = '700 12px monospace';
       ctx.fillText('HI: ' + best + '  ·  ' + distance + 'm  ·  ' + timeAlive + 's', W / 2, H / 2 + 20);
 
-      ctx.fillStyle = '#535353';
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = '900 13px monospace';
+      ctx.fillText('🪙 Coins: ' + coinCount, W / 2, H / 2 + 42);
+
+      ctx.fillStyle = rgb(inkColor());
       ctx.font = '900 13px sans-serif';
-      ctx.fillText('TAP TO RESTART', W / 2, H / 2 + 55);
+      ctx.fillText('TAP TO RESTART', W / 2, H / 2 + 68);
     }
 
     ctx.restore();
@@ -565,8 +713,28 @@ canvas { width: 100%; height: 100%; display: block; background: #f7f7f7; touch-a
   cvs.addEventListener('pointerdown', handleTap);
   cvs.addEventListener('touchstart', handleTap, { passive: false });
 
+  // Pause button (only button) + P key + auto-pause on tab hide
+  function togglePause() {
+    if (!started || gameOver) return;
+    paused = !paused;
+    pauseBtn.textContent = paused ? '▶' : '⏸';
+  }
+  pauseBtn.addEventListener('click', function(e) {
+    e.stopPropagation();
+    e.preventDefault();
+    togglePause();
+  });
+  document.addEventListener('visibilitychange', function() {
+    if (document.hidden && started && !gameOver && !paused) togglePause();
+  });
+
   // Keyboard for desktop
   window.addEventListener('keydown', function(e) {
+    if (e.code === 'KeyP') {
+      e.preventDefault();
+      togglePause();
+      return;
+    }
     if (e.code === 'Space' || e.code === 'ArrowUp') {
       e.preventDefault();
       jump();
