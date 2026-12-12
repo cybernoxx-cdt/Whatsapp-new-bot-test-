@@ -145,6 +145,9 @@ function launch(session) {
         else stdoutBuffer = buffer;
         for (const line of lines) {
             if (!line.trim()) continue;
+            // Harmless Emscripten warning from the WASM/wrtc native layer
+            // (Atomics.wait note) — not an error, just log noise.
+            if (/Blocking on the main thread is very dangerous/i.test(line)) continue;
             if (line.includes('BOT_HEARTBEAT')) {
                 lastHeartbeat.set(session.index, Date.now());
                 continue;
