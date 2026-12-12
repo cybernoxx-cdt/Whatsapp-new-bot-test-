@@ -1,4 +1,4 @@
-// GOD VOIP MD — SinhalaSub movie search and quality picker
+// Zero MD — SinhalaSub movie search and quality picker
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 
 const BASE = 'https://shadow-movie-x-sinhalasub-api.lakshandamayantha592.workers.dev';
@@ -95,13 +95,13 @@ function qualityOptions(dl) {
 }
 async function search(ctx) {
   const query = String(ctx.text || '').trim();
-  if (!query) return ctx.reply('╭━━〔 🎬 SINHALASUB MOVIES 〕━━╮\n\nUsage: ' + ctx.prefix + 'sinhalasub <movie name>\nExample: ' + ctx.prefix + 'sinhalasub Bad Newz\n\n✦ GOD VOIP MD');
+  if (!query) return ctx.reply('╭━━〔 🎬 SINHALASUB MOVIES 〕━━╮\n\nUsage: ' + ctx.prefix + 'sinhalasub <movie name>\nExample: ' + ctx.prefix + 'sinhalasub Bad Newz\n\n✦ Zero MD');
   try {
     const data = await api('search', { q: query });
     const items = arrayFrom(data, ['items', 'results', 'movies', 'data']);
     if (!items.length) return ctx.reply('❌ No SinhalaSub movie results found. Try another title.');
     save(ctx, { step: 'results', items, query });
-    return prompt(ctx, '╭━━〔 🎬 SINHALASUB MOVIES 〕━━╮\n\n🔎 *Search:* ' + clean(query, 100) + '\n📦 *Results:* ' + items.length + '\n\n' + items.slice(0, 10).map((item, i) => '*' + (i + 1) + '.* ' + movieTitle(item, i)).join('\n') + '\n\n↪️ Reply with a movie number.\n⏳ Expires in 15 minutes\n\n✦ GOD VOIP MD');
+    return prompt(ctx, '╭━━〔 🎬 SINHALASUB MOVIES 〕━━╮\n\n🔎 *Search:* ' + clean(query, 100) + '\n📦 *Results:* ' + items.length + '\n\n' + items.slice(0, 10).map((item, i) => '*' + (i + 1) + '.* ' + movieTitle(item, i)).join('\n') + '\n\n↪️ Reply with a movie number.\n⏳ Expires in 15 minutes\n\n✦ Zero MD');
   } catch (error) {
     return ctx.reply('⚠️ SinhalaSub search failed: ' + clean(error.message, 200));
   }
@@ -203,14 +203,14 @@ async function onMessage(ctx) {
         const fallback = safeUrl(dl.downloadUrl || dl.url || dl.link || dl.server1);
         if (fallback) {
           save(ctx, { step: 'done' });
-          await ctx.reply('╭━━〔 🎬 GOD VOIP MD 〕━━╮\n\n🎬 *' + title + '*\n\n⬇️ *Download:*\n' + fallback + '\n\n✦ GOD VOIP MD');
+          await ctx.reply('╭━━〔 🎬 Zero MD 〕━━╮\n\n🎬 *' + title + '*\n\n⬇️ *Download:*\n' + fallback + '\n\n✦ Zero MD');
           return true;
         }
         throw new Error('No downloadable qualities were returned by the API.');
       }
       save(ctx, { step: 'qualities', title, qualities, info });
       const imdb = info.imdb ? '\n⭐ IMDb: ' + clean(info.imdb, 40) : '';
-      await prompt(ctx, '╭━━〔 🎬 SINHALASUB DOWNLOAD 〕━━╮\n\n🎬 *' + title + '*' + imdb + '\n📦 *Available links:* ' + qualities.length + '\n\n' + qualities.slice(0, 15).map((q, i) => '*' + (i + 1) + '.* ' + q.label + (q.server ? ' — ' + q.server : '') + (q.size ? ' (' + q.size + ')' : '')).join('\n') + '\n\n↪️ Reply with a quality number.\n\n✦ GOD VOIP MD');
+      await prompt(ctx, '╭━━〔 🎬 SINHALASUB DOWNLOAD 〕━━╮\n\n🎬 *' + title + '*' + imdb + '\n📦 *Available links:* ' + qualities.length + '\n\n' + qualities.slice(0, 15).map((q, i) => '*' + (i + 1) + '.* ' + q.label + (q.server ? ' — ' + q.server : '') + (q.size ? ' (' + q.size + ')' : '')).join('\n') + '\n\n↪️ Reply with a quality number.\n\n✦ Zero MD');
     } catch (error) {
       const current = get(ctx);
       if (current?.step === 'results') save(ctx, { ...current, busy: false });
@@ -242,7 +242,7 @@ async function onMessage(ctx) {
           (quality.server ? '\\n🌐 *Server:* ' + clean(quality.server, 50) : '') +
           (quality.size ? '\\n💾 *Size:* ' + clean(quality.size, 30) : '') +
           '\\n\\n🔗 *Download gateway:*\\n' + quality.url +
-          '\\n\\n⚠️ This host requires browser verification before the actual file is unlocked. It is not a direct MP4 URL, so it cannot safely be sent as a movie attachment.\\n\\n✦ GOD VOIP MD'
+          '\\n\\n⚠️ This host requires browser verification before the actual file is unlocked. It is not a direct MP4 URL, so it cannot safely be sent as a movie attachment.\\n\\n✦ Zero MD'
         );
         return true;
       }
@@ -275,7 +275,7 @@ async function onMessage(ctx) {
         document: { url: mediaUrl },
         mimetype,
         fileName,
-        caption: '╭━━〔 🎬 GOD VOIP MD 〕━━╮\n\n🎬 *' + clean(state.title, 140) + '*\n📺 *Quality:* ' + quality.label + (quality.server ? '\n🖥️ *Server:* ' + quality.server : '') + (sizeLabel ? '\n💾 *Size:* ' + clean(sizeLabel, 30) : '') + '\n\n✅ *Movie file attached*\n✦ GOD VOIP MD'
+        caption: '╭━━〔 🎬 Zero MD 〕━━╮\n\n🎬 *' + clean(state.title, 140) + '*\n📺 *Quality:* ' + quality.label + (quality.server ? '\n🖥️ *Server:* ' + quality.server : '') + (sizeLabel ? '\n💾 *Size:* ' + clean(sizeLabel, 30) : '') + '\n\n✅ *Movie file attached*\n✦ Zero MD'
       }, { quoted: ctx.m });
       await ctx.sock.sendMessage(ctx.jid, { react: { text: '✅', key: ctx.m.key } }).catch(() => {});
     } catch (error) {

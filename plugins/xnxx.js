@@ -1,4 +1,4 @@
-// GOD VOIP MD — XNXX search + native download-format selector.
+// Zero MD — XNXX search + native download-format selector.
 // API response parser follows the user's supplied SASA DEV JSON contract.
 // Requires SASA_DEV_API_KEY in the runtime environment.
 import { getPluginSessionKey } from '../lib/plugin-session.js';
@@ -77,7 +77,7 @@ function nativeRows(session, rows, title, buttonText = 'Choose Option') {
 async function sendNative(c, text, session, rows, title, buttonText) {
   const payload = {
     text,
-    footer: '✦ GOD VOIP MD',
+    footer: '✦ Zero MD',
     nativeFlow: nativeRows(session, rows, title, buttonText)
   };
   const sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
@@ -176,7 +176,7 @@ async function deliver(c, session, option, format) {
   const file = await downloadMedia(option.url);
   const safeName = clean(session.title, 90).replace(/[\\/:*?"<>|]/g, '_') || 'xnxx-video';
   const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* ' + option.label +
-    '\n💾 *Size:* ' + (file.size / 1048576).toFixed(1) + ' MB\n✦ GOD VOIP MD';
+    '\n💾 *Size:* ' + (file.size / 1048576).toFixed(1) + ' MB\n✦ Zero MD';
   if (format === 'video') {
     await c.sock.sendMessage(c.jid, { video: file.buffer, mimetype: 'video/mp4', fileName: safeName + '.mp4', caption }, { quoted: c.m });
   } else {
@@ -203,7 +203,7 @@ export default {
     if (!get(ageAccepted, key)) {
       return say(c, '🔞 *18+ CONTENT GATE*\n\nThis command is for adults only. Only if you are 18 or older:\n\n' + c.prefix + 'xnxx 18+\n\nConfirmation is valid for this chat only, for 15 minutes.');
     }
-    if (!query) return say(c, '🔎 *XNXX SEARCH*\n\nUsage: ' + c.prefix + 'xnxx <query>\n\n> 🔞 18+ only • GOD VOIP MD');
+    if (!query) return say(c, '🔎 *XNXX SEARCH*\n\nUsage: ' + c.prefix + 'xnxx <query>\n\n> 🔞 18+ only • Zero MD');
 
     try {
       await say(c, '🔎 *XNXX Search*\nSearching: ' + query);
@@ -217,7 +217,7 @@ export default {
         description: item.meta || 'Select this result'
       }));
       const text = '╭━━〔 🔞 XNXX SEARCH 〕━━╮\n\n🔎 *Query:* ' + query +
-        '\n📦 *Results:* ' + results.length + '\n\nSelect a video from the native menu.\n⏳ Expires in 15 minutes\n\n> ✦ GOD VOIP MD';
+        '\n📦 *Results:* ' + results.length + '\n\nSelect a video from the native menu.\n⏳ Expires in 15 minutes\n\n> ✦ Zero MD';
       await sendNative(c, text, session, rows, 'SEARCH RESULTS', 'Select Video');
     } catch (error) {
       console.error('[XNXX] Search:', error?.message || error);

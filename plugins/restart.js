@@ -1,4 +1,4 @@
-// GOD VOIP MD — owner-only full bot restart
+// Zero MD — owner-only full bot restart
 // In GitHub Actions, signal the multi-session supervisor so it gracefully
 // stops every WhatsApp worker. The workflow's supervisor loop starts them all again.
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -18,7 +18,7 @@ export default {
         }
 
         await sock.sendMessage(jid, {
-            text: '╭━━〔 🔄 GOD VOIP MD RESTART 〕━━╮\n\n⏳ Graceful restart requested.\n🧹 Stopping all WhatsApp sessions...\n🚀 The supervisor will start them again automatically.\n\n✦ GOD VOIP MD'
+            text: '╭━━〔 🔄 Zero MD RESTART 〕━━╮\n\n⏳ Graceful restart requested.\n🧹 Stopping all WhatsApp sessions...\n🚀 The supervisor will start them again automatically.\n\n✦ Zero MD'
         }, { quoted: m });
 
         // Allow WhatsApp to flush the acknowledgement before signaling parent.

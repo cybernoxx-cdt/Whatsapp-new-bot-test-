@@ -1,4 +1,4 @@
-// GOD VOIP MD — SHAVIYA-XMD based message forwarder
+// Zero MD — SHAVIYA-XMD based message forwarder
 import { randomBytes } from 'node:crypto';
 
 const genMsgId = () => randomBytes(10).toString('hex').toUpperCase();

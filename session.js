@@ -1,5 +1,5 @@
 // ============================================================
-//  GOD VOIP MD - session loader
+//  Zero MD - session loader
 //  config.js / SESSION_ID එකෙන් WhatsApp session එක ./session folder එකට restore කරනවා.
 //  Supported: Base64 (creds JSON) | raw creds.json content | MEGA link (url හෝ ID#KEY)
 // ============================================================

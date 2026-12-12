@@ -231,7 +231,7 @@ async function buildInfo(sock, item, update) {
     item.isGroup ? '🗑️ *Deleted by:* ' + (deleterNumber ? '+' + deleterNumber : 'Unknown') : '',
     (item.isGroup ? '👥 *Group:* ' : '💬 *Chat:* ') + clean(chatName, 120),
     '🕒 *Received:* ' + time,
-    '✦ GOD VOIP MD',
+    '✦ Zero MD',
   ].filter(Boolean).join('\n');
 }
 

@@ -1,4 +1,4 @@
-// GOD VOIP MD - isolated multi-session process supervisor
+// Zero MD - isolated multi-session process supervisor
 // Supports SESSION_ID as slot 1 and SESSION_ID_1 ... SESSION_ID_10 as slots 2 ... 11.
 
 import { spawn } from 'node:child_process';
@@ -48,7 +48,7 @@ if (!sessions.length) {
     process.exit(1);
 }
 
-console.log(`╭─「 GOD VOIP MD MULTI-SESSION 」─
+console.log(`╭─「 Zero MD MULTI-SESSION 」─
 │ Configured sessions: ${sessions.length}/${MAX_SESSIONS}
 │ Session slots: ${sessions.map(s => s.index).join(', ')}
 │ Process isolation: enabled

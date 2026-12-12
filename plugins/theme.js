@@ -1,4 +1,4 @@
-// .theme — GOD VOIP MD WhatsApp chat theme manager
+// .theme — Zero MD WhatsApp chat theme manager
 // Elaina Baileys: nativeFlow selection menus + CHAT_THEME_SETTING via lib/chat-theme.js.
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -135,7 +135,7 @@ async function sendThemeMenu(sock, jid, quoted, prefix, targetJid) {
     ];
 
     await sock.sendMessage(jid, {
-        text: '🎨 *GOD VOIP MD — CHAT THEME MANAGER*\n\n' +
+        text: '🎨 *Zero MD — CHAT THEME MANAGER*\n\n' +
             '*Target:* ' + targetJid + '\n\n' +
             'Choose an official preset, RGB color or doodle setting.\n\n' +
             '*Custom RGB:* ' + prefix + 'theme ' + targetJid + ' color #RRGGBB\n' +
@@ -143,7 +143,7 @@ async function sendThemeMenu(sock, jid, quoted, prefix, targetJid) {
             '*ARGB:* #AARRGGBB is also supported.\n\n' +
             'Doodle changes keep your last custom RGB colors.\n' +
             '*No buttons? Type:* ' + prefix + 'theme blue | emerald | pink | purple | green',
-        footer: '✦ GOD VOIP MD',
+        footer: '✦ Zero MD',
         nativeFlow: [
             { text: '🎨 Select Theme', sections: [{ title: 'Official WhatsApp Presets', rows: presetRows }] },
             { text: '🌈 RGB Color', sections: [{ title: 'Choose a background color', rows: rgbRows }] },
@@ -188,14 +188,14 @@ export default {
                 }
                 await applyPreset(sock, targetJid, theme.id);
                 await reply('✅ *WhatsApp theme setting sent*\n🎨 ' + theme.label +
-                    '\n🎯 Target: ' + targetJid + '\n\n> ✦ GOD VOIP MD');
+                    '\n🎯 Target: ' + targetJid + '\n\n> ✦ Zero MD');
                 return;
             }
 
             if (THEMES[action]) {
                 await applyPreset(sock, targetJid, THEMES[action].id);
                 await reply('✅ *WhatsApp theme setting sent*\n🎨 ' + THEMES[action].label +
-                    '\n🎯 Target: ' + targetJid + '\n\n> ✦ GOD VOIP MD');
+                    '\n🎯 Target: ' + targetJid + '\n\n> ✦ Zero MD');
                 return;
             }
 

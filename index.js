@@ -1110,7 +1110,7 @@ async function setupVoip(sock) {
         debug: String(config.voip.logLevel || '').toLowerCase() === 'debug',
     });
     VOIP = voip;
-    console.log(`${SESSION_LABEL} 📡 VoIP listening (Elaina)`);
+    console.log(`${SESSION_LABEL} 📡 VoIP listening (Zero MD)`);
     console.log('BOT_STATE=online');
     console.log('🎞️ Media loader ready (on-demand; saved uploads preferred).');
 

@@ -76,7 +76,7 @@ export default {
                 + '🔎 Query: ' + query + '\n'
                 + '🖼️ Images: ' + images.length + '/15'
                 + (creator ? '\n👨‍💻 API: ' + creator : '')
-                + '\n\n> ✦ GOD VOIP MD';
+                + '\n\n> ✦ Zero MD';
 
             if (images.length === 1) {
                 await sock.sendMessage(jid, {

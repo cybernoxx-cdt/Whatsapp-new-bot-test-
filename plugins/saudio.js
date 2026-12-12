@@ -1,4 +1,4 @@
-// GOD VOIP MD — Audio Sticker plugin (.saudio)
+// Zero MD — Audio Sticker plugin (.saudio)
 import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -154,8 +154,8 @@ async function stickerWebp(buffer, animated) {
 function exifData(pack, author) {
     const json = Buffer.from(JSON.stringify({
         'sticker-pack-id':'com.godvoipmd.audiosticker',
-        'sticker-pack-name':String(pack || 'GOD VOIP MD').slice(0,128),
-        'sticker-pack-publisher':String(author || 'GOD VOIP MD').slice(0,128),
+        'sticker-pack-name':String(pack || 'Zero MD').slice(0,128),
+        'sticker-pack-publisher':String(author || 'Zero MD').slice(0,128),
         emojis:['🔊'],
     }));
     const head = Buffer.from([0x49,0x49,0x2a,0,8,0,0,0,1,0,0x41,0x57,7,0,0,0,0,0,0x16,0,0,0]);
@@ -250,7 +250,7 @@ export default {
             '🎬 Video: send/reply with '+command+' to create a sticker with its audio.\n\n' +
             '🖼️ Photo/sticker: send/reply with '+command+', then reply to that media with audio/voice/video and '+command+'.\n\n' +
             '⏱️ Session: '+SESSION_SEC+' seconds\n🎵 Audio limit: '+MAX_SEC+' seconds\n' +
-            '✏️ Custom pack: '+command+' Pack Name\n👑 Author: '+STICKER_AUTHOR+' (automatic)\n✖️ Cancel: '+command+' batal\n\n✦ GOD VOIP MD'
+            '✏️ Custom pack: '+command+' Pack Name\n👑 Author: '+STICKER_AUTHOR+' (automatic)\n✖️ Cancel: '+command+' batal\n\n✦ Zero MD'
         );
         if (session && (media.kind==='audio' || media.kind==='video')) {
             await react(ctx,'⏳');
@@ -291,7 +291,7 @@ export default {
             timer.unref?.();
             sessions.set(key,{sticker,animated,timer,expiresAt});
             await react(ctx,'✅');
-            return reply('╭━━〔 🔊 AUDIO STICKER SESSION 〕━━╮\n\n✅ Photo/sticker prepared.\n⏱️ Active for '+SESSION_SEC+' seconds.\n\nNow reply to the same photo/sticker with a Voice Note / audio / video and send '+command+'.\n✖️ Cancel: '+command+' batal\n\n✦ GOD VOIP MD');
+            return reply('╭━━〔 🔊 AUDIO STICKER SESSION 〕━━╮\n\n✅ Photo/sticker prepared.\n⏱️ Active for '+SESSION_SEC+' seconds.\n\nNow reply to the same photo/sticker with a Voice Note / audio / video and send '+command+'.\n✖️ Cancel: '+command+' batal\n\n✦ Zero MD');
         } catch (e) { await react(ctx,'❌'); return reply('⚠️ Audio Sticker failed: '+e.message); }
     },
 };

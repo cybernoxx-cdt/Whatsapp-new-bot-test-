@@ -1,4 +1,4 @@
-// GOD VOIP MD — save a viewed WhatsApp status to the connected account inbox
+// Zero MD — save a viewed WhatsApp status to the connected account inbox
 import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
 function unwrap(message) {
   let current = message || {};
@@ -63,7 +63,7 @@ export default {
     try {
       const buffer = await toBuffer(found.node, found.type);
       const mime = found.node.mimetype || (found.type === 'video' ? 'video/mp4' : found.type === 'image' ? 'image/jpeg' : 'application/octet-stream');
-      const caption = '⬇️ *SAVED WHATSAPP STATUS*\n✦ *GOD VOIP MD*';
+      const caption = '⬇️ *SAVED WHATSAPP STATUS*\n✦ *Zero MD*';
       let payload;
       if (found.type === 'video') payload = { video: buffer, mimetype: mime, caption };
       else if (found.type === 'image') payload = { image: buffer, mimetype: mime, caption };

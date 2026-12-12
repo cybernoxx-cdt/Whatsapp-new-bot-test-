@@ -1,4 +1,4 @@
-// GOD VOIP MD — Sticker maker and pack renamer (.sticker/.s/.take)
+// Zero MD — Sticker maker and pack renamer (.sticker/.s/.take)
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,7 +60,7 @@ export default {
     const media = quotedMedia(c.m);
     if (!media) return c.reply('🖼️ Reply to an image/video/sticker and send .sticker\nCustom pack: .take <pack name>');
     const packName = command === 'take' || command === 'rename' || command === 'stake'
-      ? clean(c.text || c.args?.join(' '), 60) : 'GOD VOIP MD';
+      ? clean(c.text || c.args?.join(' '), 60) : 'Zero MD';
     if ((command === 'take' || command === 'rename' || command === 'stake') && !packName) return c.reply('Usage: .take <pack name>');
     try {
       await c.sock.sendMessage(c.jid,{react:{text:'⏳',key:c.m.key}});

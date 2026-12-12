@@ -1,4 +1,4 @@
-// GOD VOIP MD catalog search helper. API responses are treated as untrusted data.
+// Zero MD catalog search helper. API responses are treated as untrusted data.
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 const TTL = 15 * 60 * 1000;
 const sessions = new Map();
@@ -72,7 +72,7 @@ async function sendCatalogFile(ctx, url, title, suggestedName) {
     document: file.buffer,
     mimetype: file.mimetype,
     fileName: file.fileName,
-    caption: `╭━━〔 ✦ GOD VOIP MD 〕━━╮\n\n📦 *${clean(title, 140)}*\n💾 *Size:* ${(file.size / 1048576).toFixed(1)} MB\n✅ File downloaded and attached.\n\n✦ GOD VOIP MD`
+    caption: `╭━━〔 ✦ Zero MD 〕━━╮\n\n📦 *${clean(title, 140)}*\n💾 *Size:* ${(file.size / 1048576).toFixed(1)} MB\n✅ File downloaded and attached.\n\n✦ Zero MD`
   }, { quoted: ctx.m });
   return file;
 }
@@ -105,7 +105,7 @@ function makeFileLines(files) {
 export function createCatalogPlugin({ name, aliases = [], description, base, searchEndpoint, searchParam = 'q', fixedEndpoint, fixedParam, mode = 'app' }) {
   async function run(ctx) {
     const query = ctx.text.trim();
-    if (!query) return ctx.reply(`╭━━〔 ✦ GOD VOIP MD 〕━━╮\n\n🔎 *${name.toUpperCase()} SEARCH*\n\nUsage: ${ctx.prefix}${name} <name>\nExample: ${ctx.prefix}${name} ${name === 'oldgame' ? 'taxi racer' : name === 'modgame' ? 'gta san andreas' : 'spotify'}\n\n⏳ Search sessions expire in 15 minutes.\n╰━━━━━━━━━━━━━━━━━━━━╯`);
+    if (!query) return ctx.reply(`╭━━〔 ✦ Zero MD 〕━━╮\n\n🔎 *${name.toUpperCase()} SEARCH*\n\nUsage: ${ctx.prefix}${name} <name>\nExample: ${ctx.prefix}${name} ${name === 'oldgame' ? 'taxi racer' : name === 'modgame' ? 'gta san andreas' : 'spotify'}\n\n⏳ Search sessions expire in 15 minutes.\n╰━━━━━━━━━━━━━━━━━━━━╯`);
     try {
       let data, items;
       if (mode === 'modgame') {
@@ -140,7 +140,7 @@ export function createCatalogPlugin({ name, aliases = [], description, base, sea
         ? '❌ No matching Android games found in the games catalogue. Try the full game name.'
         : '❌ No results found. Try another search phrase.');
       save(ctx, { step: 'results', items, query, mode });
-      return ctx.reply(`╭━━〔 ${mode === 'oldgame' ? '🎮 OLD PC GAMES' : mode === 'modgame' ? '🎮 MOD GAMES' : '📱 MOD APK'} 〕━━╮\n\n🔎 *Search:* ${clean(query, 100)}\n📦 *Results:* ${items.length}\n\n${items.slice(0, 10).map(label).join('\n')}\n\n↪️ Reply with a result number.\n⏳ Expires in 15 minutes\n\n✦ GOD VOIP MD`);
+      return ctx.reply(`╭━━〔 ${mode === 'oldgame' ? '🎮 OLD PC GAMES' : mode === 'modgame' ? '🎮 MOD GAMES' : '📱 MOD APK'} 〕━━╮\n\n🔎 *Search:* ${clean(query, 100)}\n📦 *Results:* ${items.length}\n\n${items.slice(0, 10).map(label).join('\n')}\n\n↪️ Reply with a result number.\n⏳ Expires in 15 minutes\n\n✦ Zero MD`);
     } catch (e) {
       // The legacy PC-game search endpoint can be blocked by its upstream
       // source (HTTP 403). Fall back to the API's platform catalogue.
@@ -150,7 +150,7 @@ export function createCatalogPlugin({ name, aliases = [], description, base, sea
           const platforms = pickArray(catalogue, ['platforms', 'items', 'results', 'systems']);
           if (platforms.length) {
             save(ctx, { step: 'platforms', platforms, query, mode, fallbackBrowse: true });
-            return ctx.reply(`⚠️ Search source blocked this query.\n\n🎮 *Browse by platform instead:*\n${platforms.slice(0, 20).map(label).join('\n')}\n\n↪️ Reply with a platform number.\n✦ GOD VOIP MD`);
+            return ctx.reply(`⚠️ Search source blocked this query.\n\n🎮 *Browse by platform instead:*\n${platforms.slice(0, 20).map(label).join('\n')}\n\n↪️ Reply with a platform number.\n✦ Zero MD`);
           }
         } catch (fallbackError) {
           return ctx.reply(`⚠️ Old-game search is blocked (HTTP 403), and platform fallback failed: ${clean(fallbackError.message, 180)}`);
@@ -199,7 +199,7 @@ export function createCatalogPlugin({ name, aliases = [], description, base, sea
           await sendCatalogFile(ctx, downloadUrl, title, suggestedName);
           await ctx.sock.sendMessage(ctx.jid, { react: { text: '✅', key: ctx.m.key } }).catch(() => {});
         } catch (fileError) {
-          await ctx.reply(`⚠️ *File delivery failed:* ${clean(fileError.message, 220)}\\n\\n⬇️ *Direct download link:*\\n${downloadUrl}\\n\\n⚠️ Install APKs only from sources you trust.\\n✦ GOD VOIP MD`);
+          await ctx.reply(`⚠️ *File delivery failed:* ${clean(fileError.message, 220)}\\n\\n⬇️ *Direct download link:*\\n${downloadUrl}\\n\\n⚠️ Install APKs only from sources you trust.\\n✦ Zero MD`);
         }
         return true;
       } catch (e) { await ctx.reply(`⚠️ Could not load this result: ${clean(e.message, 220)}`); return true; }
@@ -243,7 +243,7 @@ export function createCatalogPlugin({ name, aliases = [], description, base, sea
           await sendCatalogFile(ctx, downloadUrl, gameTitle, gameFileName);
           await ctx.sock.sendMessage(ctx.jid, { react: { text: '✅', key: ctx.m.key } }).catch(() => {});
         } catch (fileError) {
-          await ctx.reply(`⚠️ *Game file delivery failed:* ${clean(fileError.message, 220)}\\n\\n⬇️ *Direct download:*\\n${downloadUrl}\\n\\n✦ GOD VOIP MD`);
+          await ctx.reply(`⚠️ *Game file delivery failed:* ${clean(fileError.message, 220)}\\n\\n⬇️ *Direct download:*\\n${downloadUrl}\\n\\n✦ Zero MD`);
         }
       } catch (e) { await ctx.reply(`⚠️ Download lookup failed: ${clean(e.message, 220)}`); }
       return true;

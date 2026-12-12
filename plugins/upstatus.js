@@ -1,4 +1,4 @@
-// GOD VOIP MD — HD WhatsApp Status uploader
+// Zero MD — HD WhatsApp Status uploader
 // Reply to an image/video with: .upstatus Your title here
 import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
 import fs from 'node:fs/promises';

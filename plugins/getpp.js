@@ -1,4 +1,4 @@
-// GOD VOIP MD — Get another WhatsApp user's profile picture
+// Zero MD — Get another WhatsApp user's profile picture
 export default {
   name: 'getpp',
   aliases: ['profilepic', 'getprofile'],
