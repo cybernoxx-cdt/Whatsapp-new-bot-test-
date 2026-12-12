@@ -150,6 +150,7 @@ canvas { width: 100%; height: 100%; display: block; touch-action: none; }
   var dino = { x: 50, y: GROUND_Y - 44, w: 44, h: 44, vy: 0, onGround: true, blink: 0, dead: false };
 
   var obstacles = [];
+  var trees = [];
   var particles = [];
   var groundDots = [];
   var clouds = [];
@@ -168,9 +169,10 @@ canvas { width: 100%; height: 100%; display: block; touch-action: none; }
   for (var i3 = 0; i3 < 46; i3++) {
     stars.push({ x: Math.random() * W, y: Math.random() * 150, r: 0.6 + Math.random() * 1.4, tw: Math.random() * 6.28, sp: 0.5 + Math.random() * 2 });
   }
+  seedTrees();
 
   // Day / night state: 0 = full day, 1 = full night. Auto mode follows a
-  // smooth ~75s cycle; manual toggle forces day or night.
+  // smooth ~60s cycle (time-based, always advancing); manual toggle forces day or night.
   var dayMode = 'auto';
   var cycleT = 0;
   var nightF = 0;
@@ -205,6 +207,8 @@ canvas { width: 100%; height: 100%; display: block; touch-action: none; }
     score = 0; distance = 0; elapsed = 0; timeAlive = 0;
     speed = BASE_SPEED;
     obstacles = []; particles = []; scenery = [];
+    cycleT = 0; nightF = 0;
+    seedTrees();
     nextSpawnAt = 60; nextSceneryAt = 20; nextMilestone = 100;
     frame = 0; shake = 0; flashAlpha = 0; milestoneTimer = 0;
     jumpHeld = false; duckHeld = false; duckUntil = 0;
@@ -297,43 +301,118 @@ canvas { width: 100%; height: 100%; display: block; touch-action: none; }
 
   function px(x, y, w, h) { ctx.fillRect(x, y, w, h); }
 
+  function poly(pts) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Real Chrome T-Rex: grey vector body, long tapering tail, small arms,
+  // big head (mouth opens with teeth while jumping), blinking eye,
+  // two-frame running legs, and a flattened ducking pose. Hitbox unchanged.
   function drawDino(ink) {
     var x = Math.floor(dino.x);
     var y = Math.floor(dino.y);
     var duck = isDucking() && dino.onGround;
-    ctx.fillStyle = ink;
     var legFrame = Math.floor(frame / 6) % 2;
     var blink = dino.blink > 0;
+    var jumping = !dino.onGround;
+    ctx.fillStyle = ink;
+    ctx.save();
+    ctx.translate(x, y);
     if (duck) {
-      // Low sliding pose: long body, head forward, short legs.
-      px(x + 2, y + 20, 40, 12);
-      px(x + 38, y + 16, 12, 12);
-      px(x + 48, y + 20, 5, 4);
-      px(x + 2, y + 24, 6, 4);
-      if (blink) { ctx.fillStyle = '#f7f7f7'; px(x + 42, y + 21, 4, 1); ctx.fillStyle = ink; }
-      else { ctx.fillStyle = '#f7f7f7'; px(x + 42, y + 20, 5, 5); ctx.fillStyle = ink; px(x + 44, y + 21, 2, 3); }
-      if (legFrame === 0) { px(x + 10, y + 32, 5, 8); px(x + 28, y + 32, 5, 6); }
-      else { px(x + 10, y + 32, 5, 6); px(x + 28, y + 32, 5, 8); }
-    } else {
-      px(x + 22, y + 2, 20, 16);
-      px(x + 38, y + 6, 6, 4);
-      px(x + 22, y + 14, 8, 8);
-      px(x + 4, y + 14, 22, 20);
-      px(x, y + 18, 4, 6);
-      px(x - 2, y + 20, 2, 4);
-      px(x + 26, y + 22, 8, 3);
-      px(x + 30, y + 25, 4, 3);
-      if (blink) { ctx.fillStyle = '#f7f7f7'; px(x + 34, y + 8, 4, 1); ctx.fillStyle = ink; }
-      else {
-        ctx.fillStyle = '#f7f7f7'; px(x + 33, y + 7, 5, 5);
-        ctx.fillStyle = ink; px(x + 35, y + 8, 2, 3); px(x + 38, y + 12, 5, 1);
-      }
+      // --- Ducking pose: long flat body, head low and forward, tail up ---
+      poly([[8, 26], [0, 12], [4, 16], [12, 24]]);
+      ctx.beginPath();
+      ctx.moveTo(6, 24);
+      ctx.quadraticCurveTo(20, 20, 34, 22);
+      ctx.quadraticCurveTo(44, 23, 44, 28);
+      ctx.quadraticCurveTo(44, 34, 36, 36);
+      ctx.quadraticCurveTo(20, 38, 8, 36);
+      ctx.quadraticCurveTo(2, 32, 6, 24);
+      ctx.fill();
+      // Head — forward, low
+      poly([[36, 16], [50, 16], [53, 19], [53, 25], [50, 28], [40, 28], [36, 25]]);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(44, 23, 8, 1);
       ctx.fillStyle = ink;
+      if (blink) { ctx.fillStyle = '#f7f7f7'; ctx.fillRect(46, 21, 4, 1); ctx.fillStyle = ink; }
+      else {
+        ctx.fillStyle = '#f7f7f7'; ctx.fillRect(45, 20, 5, 5);
+        ctx.fillStyle = ink; ctx.fillRect(47, 21, 2, 3);
+      }
+      // Tiny arm tucked under the body
+      poly([[30, 30], [36, 30], [36, 33], [31, 34]]);
+      // Low running legs
+      if (legFrame === 0) {
+        ctx.fillRect(12, 36, 5, 6); ctx.fillRect(10, 41, 9, 2);
+        ctx.fillRect(28, 36, 5, 5); ctx.fillRect(27, 40, 8, 2);
+      } else {
+        ctx.fillRect(12, 36, 5, 5); ctx.fillRect(11, 40, 8, 2);
+        ctx.fillRect(28, 36, 5, 6); ctx.fillRect(28, 41, 9, 2);
+      }
+    } else {
+      // --- Standing / running / jumping pose: classic Chrome T-Rex ---
+      // Tail — long, tapering, pointing up-left
+      poly([[14, 20], [1, 8], [4, 14], [8, 22], [15, 27]]);
+      // Body — rounded horizontal blob
+      ctx.beginPath();
+      ctx.moveTo(11, 18);
+      ctx.quadraticCurveTo(15, 12, 25, 13);
+      ctx.quadraticCurveTo(34, 13, 38, 18);
+      ctx.quadraticCurveTo(41, 25, 35, 30);
+      ctx.quadraticCurveTo(25, 34, 15, 32);
+      ctx.quadraticCurveTo(8, 28, 11, 18);
+      ctx.fill();
+      // Neck
+      poly([[26, 12], [36, 12], [37, 20], [27, 20]]);
+      // Head — big block with snout
+      ctx.beginPath();
+      ctx.moveTo(25, 3);
+      ctx.quadraticCurveTo(34, 1, 41, 3);
+      ctx.lineTo(44, 5);
+      ctx.lineTo(44, 11);
+      ctx.lineTo(38, 13);
+      ctx.lineTo(27, 13);
+      ctx.quadraticCurveTo(24, 8, 25, 3);
+      ctx.fill();
+      if (jumping) {
+        // Open mouth: lower jaw dropped, teeth showing
+        poly([[28, 13], [44, 12], [44, 15], [38, 19], [30, 17]]);
+        ctx.fillStyle = '#f7f7f7';
+        ctx.fillRect(33, 13, 2, 2); ctx.fillRect(37, 13, 2, 2); ctx.fillRect(41, 12, 2, 2);
+        ctx.fillStyle = ink;
+      } else {
+        // Closed mouth slit
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.fillRect(34, 11, 9, 1);
+        ctx.fillStyle = ink;
+      }
+      // Eye (blinks)
+      if (blink) { ctx.fillStyle = '#f7f7f7'; ctx.fillRect(35, 7, 4, 1); ctx.fillStyle = ink; }
+      else {
+        ctx.fillStyle = '#f7f7f7'; ctx.fillRect(34, 6, 5, 5);
+        ctx.fillStyle = ink; ctx.fillRect(36, 7, 2, 3);
+      }
+      // Small arm
+      poly([[27, 22], [33, 22], [33, 25], [29, 26], [27, 25]]);
+      // Legs — two-frame run cycle; tucked when jumping
       if (dino.onGround) {
-        if (legFrame === 0) { px(x + 10, y + 34, 5, 10); px(x + 10, y + 42, 7, 2); px(x + 22, y + 34, 5, 8); px(x + 22, y + 40, 6, 2); }
-        else { px(x + 10, y + 34, 5, 8); px(x + 10, y + 40, 6, 2); px(x + 22, y + 34, 5, 10); px(x + 22, y + 42, 7, 2); }
-      } else { px(x + 10, y + 34, 5, 8); px(x + 22, y + 34, 5, 8); }
+        if (legFrame === 0) {
+          ctx.fillRect(13, 31, 5, 9); ctx.fillRect(11, 39, 10, 2);
+          ctx.fillRect(25, 31, 5, 8); ctx.fillRect(24, 38, 8, 2);
+        } else {
+          ctx.fillRect(13, 31, 5, 8); ctx.fillRect(12, 38, 8, 2);
+          ctx.fillRect(25, 31, 5, 9); ctx.fillRect(25, 39, 10, 2);
+        }
+      } else {
+        ctx.fillRect(13, 31, 5, 8); ctx.fillRect(12, 38, 8, 2);
+        ctx.fillRect(25, 31, 5, 8); ctx.fillRect(25, 38, 8, 2);
+      }
     }
+    ctx.restore();
     var shW = dino.onGround ? 20 : Math.max(8, 20 - (GROUND_Y - 44 - dino.y) * 0.06);
     ctx.fillStyle = 'rgba(0,0,0,0.15)';
     ctx.beginPath();
@@ -394,6 +473,78 @@ canvas { width: 100%; height: 100%; display: block; touch-action: none; }
     }
   }
 
+
+  // Continuous tree line along the track: small pine, round tree, bush and
+  // dead tree, in a row all along the run (not zone-limited). Scenery only —
+  // no collision. Colours mix with the day/night palette via t.
+  function makeTree(x) {
+    var r = Math.random();
+    var tr = { x: x };
+    if (r < 0.30) { tr.type = 'pine'; tr.w = 20 + Math.random() * 8; tr.h = 36 + Math.random() * 18; }
+    else if (r < 0.65) { tr.type = 'round'; tr.w = 26 + Math.random() * 10; tr.h = 30 + Math.random() * 14; }
+    else if (r < 0.85) { tr.type = 'bush'; tr.w = 24 + Math.random() * 10; tr.h = 12 + Math.random() * 8; }
+    else { tr.type = 'dead'; tr.w = 16 + Math.random() * 8; tr.h = 26 + Math.random() * 14; }
+    return tr;
+  }
+  function seedTrees() {
+    trees = [];
+    var x = -10;
+    while (x < W + 60) {
+      var tr = makeTree(x);
+      trees.push(tr);
+      x += tr.w + 34 + Math.random() * 52; // gap 34–86px: regular, never a long empty stretch
+    }
+  }
+  function drawTreeItem(tr, t) {
+    var x = Math.floor(tr.x);
+    var trunk = mix3([120, 90, 60], [72, 62, 52], t);
+    var leaf = mix3([46, 125, 50], [46, 100, 72], t);
+    var leaf2 = mix3([76, 150, 76], [60, 112, 86], t);
+    if (tr.type === 'pine') {
+      ctx.fillStyle = trunk;
+      px(x + tr.w / 2 - 2, GROUND_Y - 12, 4, 12);
+      ctx.fillStyle = leaf;
+      ctx.beginPath();
+      ctx.moveTo(x + tr.w / 2, GROUND_Y - tr.h);
+      ctx.lineTo(x + tr.w, GROUND_Y - 10);
+      ctx.lineTo(x, GROUND_Y - 10);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = leaf2;
+      ctx.beginPath();
+      ctx.moveTo(x + tr.w / 2, GROUND_Y - tr.h + 12);
+      ctx.lineTo(x + tr.w - 3, GROUND_Y - 10);
+      ctx.lineTo(x + 3, GROUND_Y - 10);
+      ctx.closePath(); ctx.fill();
+    } else if (tr.type === 'round') {
+      ctx.fillStyle = trunk;
+      px(x + tr.w / 2 - 3, GROUND_Y - 16, 6, 16);
+      ctx.fillStyle = leaf;
+      ctx.beginPath(); ctx.arc(x + tr.w / 2, GROUND_Y - tr.h + 12, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + 6, GROUND_Y - tr.h + 18, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + tr.w - 6, GROUND_Y - tr.h + 18, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = leaf2;
+      ctx.beginPath(); ctx.arc(x + tr.w / 2 - 4, GROUND_Y - tr.h + 8, 5, 0, Math.PI * 2); ctx.fill();
+    } else if (tr.type === 'bush') {
+      ctx.fillStyle = leaf2;
+      ctx.beginPath(); ctx.ellipse(x + tr.w / 2, GROUND_Y - 3, tr.w / 2, tr.h / 2, 0, Math.PI, 0); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + tr.w * 0.3, GROUND_Y - 6, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + tr.w * 0.7, GROUND_Y - 6, 5, 0, Math.PI * 2); ctx.fill();
+    } else { // dead tree — bare trunk + branches
+      ctx.fillStyle = trunk;
+      px(x + tr.w / 2 - 2, GROUND_Y - tr.h + 8, 4, tr.h - 8);
+      ctx.strokeStyle = trunk;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x + tr.w / 2, GROUND_Y - tr.h + 14);
+      ctx.lineTo(x + 1, GROUND_Y - tr.h + 2);
+      ctx.moveTo(x + tr.w / 2, GROUND_Y - tr.h + 18);
+      ctx.lineTo(x + tr.w - 1, GROUND_Y - tr.h + 4);
+      ctx.moveTo(x + tr.w / 2, GROUND_Y - tr.h + 10);
+      ctx.lineTo(x + tr.w / 2 + 2, GROUND_Y - tr.h);
+      ctx.stroke();
+    }
+  }
+
   function drawSceneryItem(s, t) {
     var x = Math.floor(s.x), y = Math.floor(s.y);
     if (s.type === 'tree' || s.type === 'pine') {
@@ -449,6 +600,13 @@ canvas { width: 100%; height: 100%; display: block; touch-action: none; }
     ctx.fillStyle = mix3(SKY_DAY, SKY_NIGHT, t);
     ctx.fillRect(0, 0, W, H);
 
+    // Dusk tint — warm orange wash while day fades into night (and back at dawn).
+    var dusk = clamp(1 - Math.abs(t - 0.45) / 0.3, 0, 1);
+    if (dusk > 0.02) {
+      ctx.fillStyle = 'rgba(255, 140, 60, ' + (dusk * 0.16).toFixed(3) + ')';
+      ctx.fillRect(0, 0, W, GROUND_Y);
+    }
+
     // Stars + moon (fade in with night)
     if (t > 0.03) {
       for (var si = 0; si < stars.length; si++) {
@@ -477,6 +635,33 @@ canvas { width: 100%; height: 100%; display: block; touch-action: none; }
       ctx.beginPath(); ctx.ellipse(cl.x + 12, cl.y - 3, cl.w * 0.3, 5, 0, 0, Math.PI * 2); ctx.fill();
     }
 
+    // Sun / moon cycle indicator — top-left badge: sun crossfades to moon as
+    // night falls, and the ring around it shows cycle progress.
+    var cyclePhase = (cycleT / 60) % 1;
+    var indX = 26, indY = 26;
+    ctx.save();
+    ctx.strokeStyle = t > 0.5 ? 'rgba(198,204,232,0.55)' : 'rgba(83,83,83,0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(indX, indY, 13, -Math.PI / 2, -Math.PI / 2 + cyclePhase * Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 0.9 * (1 - t);
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath(); ctx.arc(indX, indY, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#facc15'; ctx.lineWidth = 1.5;
+    for (var ri = 0; ri < 8; ri++) {
+      var ra = ri * Math.PI / 4;
+      ctx.beginPath();
+      ctx.moveTo(indX + Math.cos(ra) * 9, indY + Math.sin(ra) * 9);
+      ctx.lineTo(indX + Math.cos(ra) * 12, indY + Math.sin(ra) * 12);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 0.9 * t;
+    ctx.fillStyle = '#f4f1de';
+    ctx.beginPath(); ctx.arc(indX, indY, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.beginPath(); ctx.arc(indX - 2, indY - 2, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(indX + 2, indY + 2, 1.5, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
     // Parallax hills — far layer 0.25x, near layer 0.45x
     if (started && !gameOver && !paused) {
       hillOff1 += speed * 0.25 * dt * 60;
@@ -494,6 +679,24 @@ canvas { width: 100%; height: 100%; display: block; touch-action: none; }
       var sc = scenery[sgi2];
       drawSceneryItem(sc, t);
       if (sc.x < -60) scenery.splice(sgi2, 1);
+    }
+
+    // Continuous tree line along the track — trees/bushes all along the
+    // run at ~0.9x ground speed; new trees spawn as needed so the row never ends.
+    if (started && !gameOver && !paused) {
+      for (var ti = 0; ti < trees.length; ti++) trees[ti].x -= speed * 0.9 * dt * 60;
+      var maxTreeX = -999;
+      for (var ti2 = 0; ti2 < trees.length; ti2++) if (trees[ti2].x > maxTreeX) maxTreeX = trees[ti2].x;
+      while (maxTreeX < W + 40) {
+        var nt = makeTree(maxTreeX + 34 + Math.random() * 52);
+        trees.push(nt);
+        maxTreeX = nt.x + nt.w;
+      }
+    }
+    for (var ti3 = trees.length - 1; ti3 >= 0; ti3--) {
+      var trr = trees[ti3];
+      drawTreeItem(trr, t);
+      if (trr.x + trr.w < -70) trees.splice(ti3, 1);
     }
 
     // Ground line + texture dots — full speed
@@ -548,10 +751,11 @@ canvas { width: 100%; height: 100%; display: block; touch-action: none; }
       if (shake < 0.5) shake = 0;
     }
 
-    // Day / night cycle — smooth sine over ~75s, eased toward target.
+    // Day / night cycle — smooth sine over ~60s, eased toward target.
+    // Time-based only: never tied to score/distance, so it cannot stall.
     cycleT += dt;
     if (dayMode === 'auto') {
-      nightTarget = 0.5 + 0.5 * Math.sin((cycleT / 75) * Math.PI * 2 - Math.PI / 2);
+      nightTarget = 0.5 + 0.5 * Math.sin((cycleT / 60) * Math.PI * 2 - Math.PI / 2);
     } else if (dayMode === 'day') { nightTarget = 0; }
     else { nightTarget = 1; }
     nightF += (nightTarget - nightF) * Math.min(1, dt * 1.2);
@@ -656,7 +860,7 @@ canvas { width: 100%; height: 100%; display: block; touch-action: none; }
     }
 
     if (!started) {
-      ctx.fillStyle = nightF > 0.5 ? 'rgba(12,16,38,0.82)' : 'rgba(247,247,247,0.85)';
+      ctx.fillStyle = nightF > 0.5 ? 'rgba(12,16,38,0.6)' : 'rgba(247,247,247,0.62)';
       ctx.fillRect(-10, -10, W + 20, H + 20);
       ctx.textAlign = 'center';
       ctx.fillStyle = ink;
