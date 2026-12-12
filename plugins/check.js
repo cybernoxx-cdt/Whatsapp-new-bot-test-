@@ -165,25 +165,28 @@ async function checkNumber(sock, digits) {
             ]);
             exists = Array.isArray(onWa) ? Boolean(onWa[0]?.exists) : null;
             devices = Array.isArray(devs) ? devs.length : 0;
-            // Verdict rules (registry + identity keys + public profile):
-            if (exists === true && devices >= 1) { out.status = 'active'; out.confidence = 'high'; }
-            else if (exists === true) { out.status = 'active'; out.confidence = 'medium'; out.detail = 'Registry says active; no device keys returned.'; }
-            else if (exists === false && devices >= 2) { out.status = 'active'; out.confidence = 'medium'; out.detail = 'Registry lag suspected — 2+ live devices.'; }
-            else if (exists === false && (page.hasPhoto || page.hasName)) { out.status = 'active'; out.confidence = 'medium'; out.detail = 'Public profile is visible.'; }
-            else if (exists === false && devices === 0) {
-                // Likely banned — confirm + get ban details from exist (2nd stage).
-                const second = await existCheck(sock, digits);
-                if (second) {
-                    if (second.status === 'banned') { Object.assign(out, second, { confidence: 'high' }); }
-                    else if (second.status === 'active') { out.status = 'active'; out.confidence = 'high'; out.detail = 'Confirmed by registration endpoint.'; }
-                    else if (second.status === 'rate_limited') { out.status = 'rate_limited'; out.detail = second.detail || 'Registration endpoint throttled — try again later.'; }
-                    else { out.status = 'banned'; out.confidence = 'medium'; out.detail = 'No registry record, no devices, no public profile.'; }
-                } else {
-                    out.status = 'banned'; out.confidence = 'medium';
-                    out.detail = 'No registry record, no devices, no public profile. (Registration endpoint cooling down — ban date unavailable right now.)';
-                }
+            // Ground truth first: the probes CANNOT tell banned from active —
+            // a permanently banned number can still show exists:true, live
+            // device keys and a public profile. Only v2/exist returns an
+            // appeal_token for banned numbers, so it decides every verdict
+            // when it answers (cached per number, so volume stays low).
+            const second = await existCheck(sock, digits);
+            if (second) {
+                if (second.status === 'banned') { Object.assign(out, second, { confidence: 'high' }); }
+                else if (second.status === 'active') { out.status = 'active'; out.confidence = 'high'; out.detail = 'Confirmed by registration endpoint.'; }
+                else if (second.status === 'blocked') { out.status = 'blocked'; out.confidence = 'high'; }
+                else if (second.status === 'rate_limited') {
+                    // Fall back to probes, but NEVER claim high confidence:
+                    // probes alone misread banned numbers as active.
+                    if (exists === true && devices >= 1) { out.status = 'active'; out.confidence = 'low'; out.detail = 'Registration endpoint throttled — probes only, could be banned.'; }
+                    else if (exists === false && devices === 0) { out.status = 'banned'; out.confidence = 'low'; out.detail = 'No registry record, no devices, no public profile (endpoint throttled).'; }
+                    else { out.status = 'rate_limited'; out.detail = second.detail || 'Registration endpoint throttled — try again later.'; }
+                } else { out.status = 'error'; out.detail = second.detail || 'Registration endpoint gave no verdict.'; }
             } else {
-                out.status = 'error'; out.detail = 'Probes disagreed — try again.';
+                // Endpoint cooling down — probes only, low confidence.
+                if (exists === true && devices >= 1) { out.status = 'active'; out.confidence = 'low'; out.detail = 'Probes only (endpoint cooling down) — could be banned.'; }
+                else if (exists === false && devices === 0) { out.status = 'banned'; out.confidence = 'low'; out.detail = 'No registry record, no devices, no public profile (endpoint cooling down).'; }
+                else { out.status = 'error'; out.detail = 'Probes disagreed and endpoint is cooling down — try again.'; }
             }
         } catch (e) {
             out.detail = e?.message || 'check failed';
