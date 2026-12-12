@@ -731,6 +731,23 @@ function watchCall(call, label) {
     }
 }
 
+
+// Elaina emits ringing(2)/connected(6) only — states 4 (AcceptSent) / 5
+// (AcceptReceived) are silent, so "answered" can never show without polling.
+function watchCallState(call, onState) {
+    let last = -1;
+    const timer = setInterval(() => {
+        const state = Number(call?.state);
+        if (!Number.isFinite(state) || state === last) return;
+        last = state;
+        onState(state);
+        if (state === 0 || state === 6 || state === 13) clearInterval(timer);
+    }, 1000);
+    timer.unref?.();
+    call.on('ended', () => clearInterval(timer));
+    return timer;
+}
+
 // Make sure the call really ends when the media is over (library has no end-timer for video + loops audio).
 // startNow=true for incoming calls (already connected); otherwise the timer starts when the other side answers.
 async function armAutoHangup(call, file, label, startNow = false) {
@@ -808,9 +825,19 @@ async function armAutoHangup(call, file, label, startNow = false) {
         call.once('ringing', () => {
             setTimeout(() => {
                 if (!finished && call.state !== undefined && Number(call.state) !== 6) {
-                    console.log(`⚠️ ${label}: ringing but never connected (state=${call.state}) — relay/media path did not open`);
+                    const st = Number(call.state);
+                    console.log(`⚠️ ${label}: ${st === 5 ? 'answered but media path never opened' : 'ringing but never connected'} (state=${st}) — relay/media path did not open`);
                 }
             }, 45000).unref?.();
+        });
+        // Poll for accept (states 4/5): cancel the 90s answer timer once the
+        // callee answers — only media/relay failure should end it after that.
+        watchCallState(call, (state) => {
+            if (finished) return;
+            if (state === 4 || state === 5) {
+                console.log(`📞 ${label}: answered (state=${state}) — waiting for media/relay`);
+                if (answerTimer) { clearTimeout(answerTimer); answerTimer = null; }
+            }
         });
     }
     // If the remote party never answers, release the call slot.
@@ -1067,6 +1094,16 @@ async function answerIncoming(voip, sock, callInfo) {
 }
 
 async function setupVoip(sock) {
+    // VoIP relay needs @roamhq/wrtc — without it every call sticks on
+    // "Connecting" after answer. Fail loudly at startup, never silently.
+    try {
+        const wrtc = await import('@roamhq/wrtc');
+        const RTCPeerConnection = wrtc.default?.RTCPeerConnection || wrtc.RTCPeerConnection;
+        if (typeof RTCPeerConnection !== 'function') throw new Error('RTCPeerConnection not exported');
+        console.log(`${SESSION_LABEL} ✅ VoIP relay ready (@roamhq/wrtc)`);
+    } catch (e) {
+        console.log(`${SESSION_LABEL} ❌ FATAL: @roamhq/wrtc missing/broken (${e?.message || e}) — VoIP calls will stick on Connecting after answer`);
+    }
     fs.mkdirSync(process.env.TMP_DIR || './tmp', { recursive: true });
     const voip = await createVoipAdapter(sock, {
         ffmpegPath: FFMPEG,
@@ -1313,6 +1350,9 @@ ${texts.footer}`);
                 await finishBatchIfReady();
             };
             call.on('ringing', () => { void setLive(`📳 +${number} — ringing`); });
+            watchCallState(call, (state) => {
+                if (state === 4 || state === 5) void setLive(`📞 +${number} — answered, connecting media…`);
+            });
             call.on('connected', () => { void setLive(`✅ +${number} — answered / connected`); });
             let answered = false;
             call.on('connected', () => { answered = true; });
