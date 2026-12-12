@@ -124,26 +124,49 @@ export default {
      + '\n\n> ✦ Zero MD';
     imageItems[0].caption = albumCaption + '\n\n' + imageItems[0].caption;
 
-    const downloaded = await Promise.all(imageItems.slice(0, 15).map(async item => {
-     try {
-      const imageResponse = await fetch(item.url, {
-       headers: { Accept: 'image/*', 'User-Agent': 'Mozilla/5.0 ZeroMD/1.0' },
-       signal: AbortSignal.timeout(12000),
-      });
-      if (!imageResponse.ok) {
-       console.warn('[FFINFO] Skipping image:', imageResponse.status, item.url);
-       return null;
+    const isImageBytes = (b) =>
+     (b[0] === 0xff && b[1] === 0xd8) || // JPEG
+     (b[0] === 0x89 && b[1] === 0x50) || // PNG
+     (b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') ||
+     b.toString('ascii', 0, 3) === 'GIF';
+    const downloadImage = async (item) => {
+     for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+       const imageResponse = await fetch(item.url, {
+        headers: {
+         Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*',
+         'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36',
+         Referer: 'https://whiteshadow-x-api.onrender.com/'
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+       });
+       if (!imageResponse.ok) {
+        console.warn('[FFINFO] Image HTTP', imageResponse.status, item.url);
+        continue;
+       }
+       let bytes = Buffer.from(await imageResponse.arrayBuffer());
+       if (!bytes.length || bytes.length > 8 * 1024 * 1024 || !isImageBytes(bytes)) {
+        console.warn('[FFINFO] Not image bytes:', imageResponse.headers.get('content-type'), bytes.length, item.url);
+        continue;
+       }
+       // WhatsApp album wants JPEG/PNG: convert WebP/GIF when sharp exists.
+       const isWebp = bytes.toString('ascii', 0, 4) === 'RIFF';
+       const isGif = bytes.toString('ascii', 0, 3) === 'GIF';
+       if (isWebp || isGif) {
+        try {
+         const sharp = (await import('sharp')).default;
+         bytes = await sharp(bytes).jpeg({ quality: 90 }).toBuffer();
+        } catch (e) { console.warn('[FFINFO] Image convert failed:', e?.message || e); }
+       }
+       return { image: bytes, caption: item.caption };
+      } catch (imageError) {
+       console.warn('[FFINFO] Image download failed:', imageError?.message || imageError, item.url);
       }
-      const type = imageResponse.headers.get('content-type') || '';
-      if (!type.toLowerCase().startsWith('image/')) return null;
-      const bytes = Buffer.from(await imageResponse.arrayBuffer());
-      if (!bytes.length || bytes.length > 8 * 1024 * 1024) return null;
-      return { image: bytes, caption: item.caption };
-     } catch (imageError) {
-      console.warn('[FFINFO] Image download failed:', imageError?.message || imageError);
-      return null;
      }
-    }));
+     return null;
+    };
+    const downloaded = await Promise.all(imageItems.slice(0, 15).map(downloadImage));
     const readyImages = downloaded.filter(Boolean);
 
     if (readyImages.length === 1) {
@@ -151,9 +174,16 @@ export default {
     } else if (readyImages.length > 1) {
      await sock.sendMessage(jid, { album: readyImages }, { quoted: m });
     } else {
-     await reply('⚠️ Player details loaded, but the image host did not provide any valid profile images.');
+     // Last resort: let WhatsApp fetch the URLs itself.
+     try {
+      const urlItems = imageItems.slice(0, 10).map(item => ({ image: { url: item.url }, caption: item.caption }));
+      if (urlItems.length === 1) await sock.sendMessage(jid, urlItems[0], { quoted: m });
+      else await sock.sendMessage(jid, { album: urlItems }, { quoted: m });
+     } catch (urlError) {
+      console.warn('[FFINFO] URL album failed:', urlError?.message || urlError);
+      await reply('⚠️ Player details loaded, but the image host did not provide any valid profile images.');
+     }
     }
-   }
    return;
   } catch (error) {
    const message = error?.name === 'TimeoutError' || error?.name === 'AbortError'
