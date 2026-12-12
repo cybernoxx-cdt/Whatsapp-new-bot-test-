@@ -1513,6 +1513,19 @@ async function executeCommand(sock, m) {
     // Group messages identify the sender via participant; newer Baileys builds
     // may expose the phone-number JID as participantAlt when the primary is an LID.
     const senders = senderNumbers(m);
+    // LID-only senders: Elaina defaults to LID addressing, so the owner's
+    // DM can arrive as @lid with no PN alt — then owner matching (PN-based)
+    // fails and self mode silently drops every command. Resolve LID->PN
+    // from the Signal store so both sessions recognise the owner again.
+    try {
+        const lidCandidates = [m.key?.participant, m.key?.participantAlt, m.key?.remoteJid, m.key?.remoteJidAlt, m.participant, m.sender]
+            .filter(v => typeof v === 'string' && v.endsWith('@lid'));
+        for (const lid of [...new Set(lidCandidates)]) {
+            const pn = await sock.signalRepository?.lidMapping?.getPNForLID?.(lid);
+            const num = clean(String(pn || '').split('@')[0].split(':')[0]);
+            if (num && !senders.includes(num)) senders.push(num);
+        }
+    } catch {}
 
     // WhatsApp self-chat can arrive with an LID/alternate JID and may not
     // consistently set fromMe on every linked-device event. Match the chat
@@ -1555,7 +1568,10 @@ async function executeCommand(sock, m) {
     if (trimmed && !trimmed.toLowerCase().startsWith(prefix)) {
         // Self mode: non-owners get no response at all, not even through
         // plain-text selection replies.
-        if (!isOwner && BOT_MODE === 'self') return;
+        if (!isOwner && BOT_MODE === 'self') {
+            console.log(`${SESSION_LABEL} 🔇 Self mode: dropped non-owner message from ${m.key?.remoteJid || '?'} (senders=${senders.join(',') || 'none'})`);
+            return;
+        }
         // Route plain-text selections to every plugin that owns an active
         // conversation (CineSubz and other active catalog plugins).
         const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: m });
