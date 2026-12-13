@@ -103,6 +103,7 @@ const clean = (n) => String(n).replace(/[^0-9]/g, '');
 const NUMBER = clean(config.number);
 const OWNER_NUMBER_LIST = String(process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || '').split(/[ ,;]+/).map(clean).filter(Boolean);
 const OWNERS = [...new Set([NUMBER, ...(config.owners || []).map(clean), ...OWNER_NUMBER_LIST].filter(Boolean))];
+const OWNER_INBOX = OWNERS[0] ? OWNERS[0] + '@s.whatsapp.net' : '';
 const MONGODB_URI = config.mongodbUri;
 const SESSION_KEY = config.sessionKey;
 const AUDIO_URL = String(config.audioUrl || '').trim();
@@ -1896,7 +1897,18 @@ async function start() {
 
     sock.ev.on('messages.upsert', ({ messages }) => {
         for (const m of messages || []) {
-            if (!m?.message) continue;
+            // View-once withheld by WhatsApp (Nov 2026+): web-class linked
+            // devices only receive an empty envelope (key.isViewOnce, no
+            // message field). Surface it instead of dropping it silently.
+            if (!m?.message) {
+                if (m?.key?.isViewOnce) {
+                    const vvPlugin = PLUGIN_MAP.get('vv');
+                    if (vvPlugin?.onViewOnceWithheld) {
+                        void vvPlugin.onViewOnceWithheld(sock, m, OWNER_INBOX);
+                    }
+                }
+                continue;
+            }
             if (m.key?.fromMe !== true && m.key?.remoteJid && m.key.remoteJid !== 'status@broadcast') {
                 pulseOnlinePresence(sock);
             }
@@ -1908,6 +1920,13 @@ async function start() {
             const antiDeletePlugin = PLUGIN_MAP.get('antidelete');
             if (antiDeletePlugin?.cacheMessage) {
                 void antiDeletePlugin.cacheMessage(sock, m);
+            }
+            // Auto-forward incoming view-once media to the owner inbox.
+            const vvPlugin = PLUGIN_MAP.get('vv');
+            if (vvPlugin?.onViewOnce) {
+                void vvPlugin.onViewOnce(sock, m, OWNER_INBOX).catch(error => {
+                    console.log('[VV] auto-forward error:', error?.message || error);
+                });
             }
 
             const messageId = m.key?.id;
