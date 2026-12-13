@@ -21,6 +21,16 @@ function box(title, lines, config) {
     ].join('\n').trim();
 }
 
+// Success is signalled with a ✅ reaction on the user's command message —
+// no success reply message is sent. Errors stay as (box-styled) messages.
+async function successReact(ctx) {
+    try { await ctx.sock.sendMessage(ctx.jid, { react: { text: '✅', key: ctx.m.key } }); } catch {}
+}
+
+function errBox(title, detail, config) {
+    return box('❌ ' + title, [String(detail || 'Unknown error').slice(0, 200)], config);
+}
+
 // Mentioned users, quoted sender, or plain numbers. LID jids are passed
 // through as-is; only bare numbers become phone-number jids.
 function targets({ m, args }) {
@@ -42,7 +52,7 @@ function botIds(sock) {
 async function guard(ctx, { group = true, botAdmin = false } = {}) {
     if (!ctx.isOwner) return null; // silent for everyone else
     if (group && !String(ctx.jid).endsWith('@g.us')) {
-        await ctx.reply('❌ *Group chats only!*');
+        await ctx.reply(box('❌ GROUP CHATS ONLY', ['This command works in group chats only.'], ctx.config));
         return null;
     }
     let meta = null;
@@ -53,7 +63,7 @@ async function guard(ctx, { group = true, botAdmin = false } = {}) {
             const me = (meta?.participants || []).find((p) =>
                 ids.includes(bare(p.id)) || ids.includes(bare(p.lid)) || ids.includes(bare(p.phoneNumber)));
             if (!me?.admin) {
-                await ctx.reply('❌ *Bot is not an admin!* Make the bot a group admin first.');
+                await ctx.reply(box('❌ BOT NOT ADMIN', ['Make the bot a group admin first.'], ctx.config));
                 return null;
             }
         }
@@ -79,10 +89,11 @@ function participantCmd(name, aliases, action, title, icon, verb) {
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
             const list = targets(ctx);
-            if (!list.length) return ctx.reply('❌ *Mention, reply, or give a number!*');
+            if (!list.length) return ctx.reply(box('❌ NO TARGET', ['Mention, reply to, or give a number!'], ctx.config));
             try {
                 const res = await ctx.sock.groupParticipantsUpdate(ctx.jid, list, action);
-                const lines = (res?.length ? res : list.map((jid) => ({ jid, status: '200' }))).map((r) => {
+                const results = res?.length ? res : list.map((jid) => ({ jid, status: '200' }));
+                const lines = results.map((r) => {
                     const who = bare(r.phoneNumber || r.jid);
                     const status = String(r.status || '200');
                     const label = action === 'add'
@@ -90,9 +101,15 @@ function participantCmd(name, aliases, action, title, icon, verb) {
                         : (status === '200' ? '✅ Done' : `❌ Status ${status}`);
                     return `${icon}  ${who} : ${label}`;
                 });
-                await ctx.reply(box(title, lines, ctx.config));
+                // All succeeded: ✅ reaction only, no message. Any failure
+                // is shown in the box so the owner sees who failed and why.
+                if (results.some((r) => String(r.status || '200') !== '200')) {
+                    await ctx.reply(box(title, lines, ctx.config));
+                } else {
+                    await successReact(ctx);
+                }
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     };
@@ -107,9 +124,9 @@ function settingCmd(name, aliases, title, lines, apply) {
             if (!g) return;
             try {
                 await apply(ctx);
-                await ctx.reply(box(title, lines, ctx.config));
+                await successReact(ctx);
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     };
@@ -128,7 +145,7 @@ export default [
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
             const c = ctx.m?.message?.extendedTextMessage?.contextInfo;
-            if (!c?.stanzaId) return ctx.reply('❌ *Reply to the message you want to delete!*');
+            if (!c?.stanzaId) return ctx.reply(box('❌ NO MESSAGE', ['Reply to the message you want to delete!'], ctx.config));
             await ctx.sock.sendMessage(ctx.jid, {
                 delete: {
                     remoteJid: ctx.jid,
@@ -137,6 +154,7 @@ export default [
                     participant: c.participant,
                 },
             });
+            await successReact(ctx);
         },
     },
 
@@ -152,7 +170,7 @@ export default [
                 const lines = [`📥  Total : ${reqs.length}`, ...reqs.map((r, i) => `${i + 1}. ${bare(r.jid)}`)];
                 await ctx.reply(box('📩 JOIN REQUESTS', lines, ctx.config));
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     },
@@ -169,14 +187,18 @@ export default [
                 const list = wanted.length
                     ? reqs.filter((r) => wanted.includes(bare(r.jid))).map((r) => r.jid)
                     : reqs.map((r) => r.jid);
-                if (!list.length) return ctx.reply('❌ *No pending join requests!*');
+                if (!list.length) return ctx.reply(box('❌ NO REQUESTS', ['There are no pending join requests.'], ctx.config));
                 const res = await ctx.sock.groupRequestParticipantsUpdate(ctx.jid, list, action);
                 const ok = (res || []).filter((r) => String(r.status) === '200').length;
-                await ctx.reply(box(action === 'approve' ? '✅ APPROVE REQUESTS' : '❎ REJECT REQUESTS', [
-                    `${action === 'approve' ? '👍' : '🚫'}  ${action === 'approve' ? 'Approved' : 'Rejected'} : ${ok || list.length} user(s)`,
-                ], ctx.config));
+                if (ok === list.length) {
+                    await successReact(ctx);
+                } else {
+                    await ctx.reply(box(action === 'approve' ? '✅ APPROVE REQUESTS' : '❎ REJECT REQUESTS', [
+                        `${action === 'approve' ? '👍' : '🚫'}  ${action === 'approve' ? 'Approved' : 'Rejected'} : ${ok} of ${list.length} user(s)`,
+                    ], ctx.config));
+                }
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     })),
@@ -238,10 +260,10 @@ export default [
             if (!g) return;
             try {
                 const code = await ctx.sock.groupInviteCode(ctx.jid);
-                if (!code) return ctx.reply('❌ *Could not get the invite link!*');
+                if (!code) return ctx.reply(box('❌ NO LINK', ['Could not get the invite link!'], ctx.config));
                 await ctx.reply(box('🔗 GROUP LINK', [`🌐  Link : https://chat.whatsapp.com/${code}`], ctx.config));
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     },
@@ -259,7 +281,7 @@ export default [
                 const code = await ctx.sock.groupRevokeInvite(ctx.jid);
                 await ctx.reply(box('🔄 NEW GROUP LINK', [`🌐  New Link : https://chat.whatsapp.com/${code}`], ctx.config));
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     },
@@ -270,12 +292,12 @@ export default [
         async run(ctx) {
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
-            if (!ctx.text) return ctx.reply('❌ *Give a new group name!*');
+            if (!ctx.text) return ctx.reply(box('❌ NO NAME', ['Give a new group name!'], ctx.config));
             try {
                 await ctx.sock.groupUpdateSubject(ctx.jid, ctx.text.slice(0, 100));
-                await ctx.reply(box('✏️ GROUP NAME', [`📛  New Name : ${ctx.text}`, '✅  Status : Updated'], ctx.config));
+                await successReact(ctx);
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     },
@@ -286,12 +308,12 @@ export default [
         async run(ctx) {
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
-            if (!ctx.text) return ctx.reply('❌ *Give a new description!*');
+            if (!ctx.text) return ctx.reply(box('❌ NO DESCRIPTION', ['Give a new description!'], ctx.config));
             try {
                 await ctx.sock.groupUpdateDescription(ctx.jid, ctx.text);
-                await ctx.reply(box('📝 GROUP DESCRIPTION', ['📄  Description : Updated', '✅  Status : Done'], ctx.config));
+                await successReact(ctx);
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     },
@@ -304,15 +326,15 @@ export default [
             if (!g) return;
             const quoted = ctx.m?.message?.extendedTextMessage?.contextInfo?.quotedMessage;
             const imgMsg = ctx.m?.message?.imageMessage || quoted?.imageMessage;
-            if (!imgMsg) return ctx.reply('❌ *Reply to an image, or send an image with the command as caption!*');
+            if (!imgMsg) return ctx.reply(box('❌ NO IMAGE', ['Reply to an image, or send an image with the command as caption!'], ctx.config));
             try {
                 const stream = await downloadContentFromMessage(imgMsg, 'image');
                 const chunks = [];
                 for await (const chunk of stream) chunks.push(Buffer.from(chunk));
                 await ctx.sock.updateProfilePicture(ctx.jid, Buffer.concat(chunks));
-                await ctx.reply(box('🖼️ GROUP PHOTO', ['📸  Photo : Updated', '✅  Status : Done'], ctx.config));
+                await successReact(ctx);
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     },
@@ -339,12 +361,12 @@ export default [
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
             const arg = String(ctx.args?.[0] || '').toLowerCase();
-            if (!['on', 'off'].includes(arg)) return ctx.reply('❌ *Usage:* `.joinapproval on|off`');
+            if (!['on', 'off'].includes(arg)) return ctx.reply(box('❌ USAGE', ['Usage: .joinapproval on|off'], ctx.config));
             try {
                 await ctx.sock.groupJoinApprovalMode(ctx.jid, arg);
-                await ctx.reply(box('📩 JOIN APPROVAL', [`🔐  Approval : ${arg.toUpperCase()}`, '✅  Status : Updated'], ctx.config));
+                await successReact(ctx);
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     },
@@ -357,12 +379,12 @@ export default [
             if (!g) return;
             const map = { off: 0, '24h': 86400, '7d': 604800, '90d': 7776000 };
             const arg = String(ctx.args?.[0] || '').toLowerCase();
-            if (!(arg in map)) return ctx.reply('❌ *Usage:* `.ephemeral off|24h|7d|90d`');
+            if (!(arg in map)) return ctx.reply(box('❌ USAGE', ['Usage: .ephemeral off|24h|7d|90d'], ctx.config));
             try {
                 await ctx.sock.groupToggleEphemeral(ctx.jid, map[arg]);
-                await ctx.reply(box('⏳ DISAPPEARING', [`🕐  Timer : ${arg}`, '✅  Status : Updated'], ctx.config));
+                await successReact(ctx);
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     },
@@ -374,7 +396,7 @@ export default [
             const g = await guard(ctx, { botAdmin: true });
             if (!g) return;
             const c = ctx.m?.message?.extendedTextMessage?.contextInfo;
-            if (!c?.stanzaId) return ctx.reply(`❌ *Reply to the message you want to ${action}!*`);
+            if (!c?.stanzaId) return ctx.reply(box('❌ NO MESSAGE', [`Reply to the message you want to ${action}!`], ctx.config));
             const durations = { '1d': 86400, '7d': 604800, '30d': 2592000 };
             const arg = String(ctx.args?.[0] || '1d').toLowerCase();
             const time = durations[arg] || (Object.values(durations).includes(Number(arg)) ? Number(arg) : 86400);
@@ -390,12 +412,9 @@ export default [
                     type: action === 'pin' ? 1 : 0,
                     time: action === 'pin' ? time : 0,
                 });
-                await ctx.reply(box(action === 'pin' ? '📌 PIN MESSAGE' : '📍 UNPIN MESSAGE', [
-                    ...(action === 'pin' ? [`⏳  Duration : ${time}s`] : []),
-                    `✅  Status : ${action === 'pin' ? 'Pinned' : 'Unpinned'}`,
-                ], ctx.config));
+                await successReact(ctx);
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     })),
@@ -407,12 +426,12 @@ export default [
             if (!ctx.isOwner) return;
             const match = String(ctx.text || '').match(/chat\.whatsapp\.com\/([0-9A-Za-z]{20,24})/);
             const code = match?.[1] || String(ctx.text || '').trim();
-            if (!code) return ctx.reply('❌ *Give a group invite link!*');
+            if (!code) return ctx.reply(box('❌ NO LINK', ['Give a group invite link!'], ctx.config));
             try {
-                const groupJid = await ctx.sock.groupAcceptInvite(code);
-                await ctx.reply(box('➕ BOT JOINED', [`👥  Group : ${groupJid || 'Joined'}`, '✅  Status : Joined'], ctx.config));
+                await ctx.sock.groupAcceptInvite(code);
+                await successReact(ctx);
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     },
@@ -424,10 +443,10 @@ export default [
             const g = await guard(ctx, {});
             if (!g) return;
             try {
-                await ctx.reply(box('👋 BOT LEAVING', ['🚪  Action : Leaving Group', '👋  Bye!'], ctx.config));
+                await successReact(ctx);
                 await ctx.sock.groupLeave(ctx.jid);
             } catch (e) {
-                await ctx.reply(`❌ *Failed!* ${String(e?.message || e).slice(0, 160)}`);
+                await ctx.reply(errBox('FAILED', e?.message || e, ctx.config));
             }
         },
     },

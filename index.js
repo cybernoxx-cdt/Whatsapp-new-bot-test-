@@ -1808,7 +1808,8 @@ async function start() {
         // AnchorGuard is a separate optional package; never enable it here.
         AnchorGuard: false,
         getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
-        browser: ['Ubuntu', 'Chrome', '20.0.04'],
+        // Android-class identity: WhatsApp withholds view-once media from web-class devices (Nov 2026).
+        browser: B.Browsers.android('Chrome'),
         keepAliveIntervalMs: 15000,
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
@@ -1899,7 +1900,7 @@ async function start() {
         for (const m of messages || []) {
             // View-once withheld by WhatsApp (Nov 2026+): web-class linked
             // devices only receive an empty envelope (key.isViewOnce, no
-            // message field). Surface it instead of dropping it silently.
+            // message field). Log it only — never message the owner.
             if (!m?.message) {
                 if (m?.key?.isViewOnce) {
                     const vvPlugin = PLUGIN_MAP.get('vv');

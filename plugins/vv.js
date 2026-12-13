@@ -12,8 +12,8 @@
 // connects as ['Ubuntu','Chrome'] (web-class), so withheld view-once media
 // can never be recovered by code — the account must be re-paired as an
 // Android device (Browsers.android) for WhatsApp to deliver it. The code
-// below handles everything that DOES arrive, and reports withheld ones
-// clearly instead of failing silently.
+// below handles everything that DOES arrive, and withheld ones are only
+// logged (the owner is never messaged about them).
 //
 // Message cache lives in index.js (MSG_CACHE) and is passed in as
 // getCachedMessage — do not keep a second copy here. The cache matters:
@@ -221,23 +221,17 @@ async function onViewOnce(sock, m, ownerInbox) {
 
 async function onViewOnceWithheld(sock, m, ownerInbox) {
     // WhatsApp only sends an empty envelope (key.isViewOnce, no message).
-    // Log it, and tell the owner at most once per 30 minutes.
+    // Log it (throttled) — NEVER message the owner about withheld
+    // view-once; the owner asked for no WITHHELD notices.
+    // ownerInbox is kept in the signature for call-site compatibility.
+    void ownerInbox;
     withheldSinceNotice++;
-    console.log(`[VV] View-once withheld by WhatsApp (web-class device, no content delivered): ${m?.key?.id || ''} from ${m?.key?.remoteJid || ''}`);
     const now = Date.now();
-    if (!ownerInbox || now - lastWithheldNoticeAt < WITHHELD_NOTICE_COOLDOWN_MS) return;
+    if (now - lastWithheldNoticeAt < WITHHELD_NOTICE_COOLDOWN_MS) return;
     lastWithheldNoticeAt = now;
     const count = withheldSinceNotice;
     withheldSinceNotice = 0;
-    try {
-        await sock.sendMessage(ownerInbox, {
-            text: '👁️ *VIEW-ONCE WITHHELD*\n\n' +
-                (count > 1 ? `${count} view-once messages arrived but ` : 'A view-once message arrived but ') +
-                'WhatsApp did not deliver the content to this bot.\n\n' + WITHHELD_HINT + '\n\n✦ Zero MD',
-        });
-    } catch (error) {
-        console.log('[VV] Withheld notice failed:', error?.message || error);
-    }
+    console.log(`[VV] View-once withheld by WhatsApp (web-class device, no content delivered): ${count} since last log, latest ${m?.key?.id || ''} from ${m?.key?.remoteJid || ''}`);
 }
 
 export default {
