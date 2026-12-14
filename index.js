@@ -1981,8 +1981,9 @@ async function start() {
             await applyPresence(sock);
             await saveSession();
             // Send the connection card to this connected WhatsApp account's own inbox
-            // and to the owner numbers, so the owner actually sees it.
-            // Keep the process-level guard so reconnects do not send duplicate cards.
+            // (the bot inbox) only — never to the owner numbers, per the owner's
+            // instruction. Keep the process-level guard so reconnects do not send
+            // duplicate cards.
             if (!connectNoticeSent) {
                 const rawSelfJid = sock.user?.id || sock.user?.jid || '';
                 const selfJid = String(rawSelfJid).replace(/:[0-9]+(?=@)/, '');
@@ -2000,52 +2001,26 @@ async function start() {
 ╰━━━━━━━━━━━━━━━━━━━━━━━━╯
 
        ▱ ▰ 𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 ${config.botName} ▰ ▱`;
-                    // Send the connection card to this connected WhatsApp account's
-                    // own inbox AND to the owner numbers, so the owner actually
-                    // sees it (the inbox-only card lands in the bot account's
-                    // own chat, which the owner never opens). Destinations are
-                    // deduped when the owner is the bot number itself.
-                    // Keep the process-level guard so reconnects do not send
-                    // duplicate cards.
+                    // Send the connection card ONLY to this connected WhatsApp
+                    // account's own inbox (the bot inbox) — never to the owner
+                    // numbers. The owner asked for it this way: the connect
+                    // message goes to the bot connected number's inbox only.
+                    // Plain image + caption only: interactive buttons are
+                    // silently dropped by WhatsApp in the self-chat, so no
+                    // nativeFlow is attempted here at all.
                     const sendConnectCard = async (targetJid) => {
-                        // Two messages in the proven CineSubz shapes, NOT one
-                        // image+nativeFlow card: run #845 proved the combined
-                        // card silently never arrives (no error — the
-                        // server/client drops it), while a plain image and a
-                        // text+nativeFlow list are the shapes that land.
-                        const buttons = [
-                            { text: '📋 Menu', id: `${prefix}menu` },
-                            { text: '💓 Alive', id: `${prefix}alive` },
-                        ];
-                        let imageSent = false;
                         try {
                             await sock.sendMessage(targetJid, {
                                 image: { url: CONNECT_IMAGE_URL },
                                 caption: connectCaption,
                             });
-                            imageSent = true;
                         } catch (e) {
                             console.log(`Connect notice (image) failed for ${targetJid}:`, e.message);
-                        }
-                        try {
-                            await sock.sendMessage(targetJid, {
-                                text: imageSent ? '👇 Tap a button below.' : connectCaption,
-                                footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
-                                nativeFlow: buttons,
-                            });
-                        } catch (e2) {
-                            console.log(`Connect notice (text+buttons) failed for ${targetJid}:`, e2.message);
                             await sock.sendMessage(targetJid, { text: connectCaption });
                         }
                     };
                     try {
                         const targets = [selfJid];
-                        for (const owner of OWNERS || []) {
-                            const digits = String(owner || '').replace(/[^0-9]/g, '');
-                            if (!digits) continue;
-                            const ownerJid = `${digits}@s.whatsapp.net`;
-                            if (!targets.includes(ownerJid)) targets.push(ownerJid);
-                        }
                         for (const target of targets) await sendConnectCard(target);
                         connectNoticeSent = true;
                         console.log(`${SESSION_LABEL} ✅ Connect notice sent (${targets.length} destination${targets.length === 1 ? '' : 's'}).`);
