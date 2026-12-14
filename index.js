@@ -1984,28 +1984,10 @@ async function start() {
                 const rawSelfJid = sock.user?.id || sock.user?.jid || '';
                 const selfJid = String(rawSelfJid).replace(/:[0-9]+(?=@)/, '');
                 if (selfJid && selfJid.includes('@')) {
-                    const accountNumber = selfJid.split('@')[0].replace(/[^0-9]/g, '');
-                    const connectCaption = `╭━━━〔 ${config.botName} 〕━━━╮
-┃
-┃     ✨ 𝗖𝗢𝗡𝗡𝗘𝗖𝗧𝗜𝗢𝗡 𝗦𝗨𝗖𝗖𝗘𝗦𝗦
-┃
-┣ 🟢 𝗦𝗧𝗔𝗧𝗨𝗦     : 𝗢𝗡𝗟𝗜𝗡𝗘
-┣ 📱 𝗔𝗖𝗖𝗢𝗨𝗡𝗧   : +${accountNumber || 'Connected'}
-┣ 🔐 𝗦𝗘𝗦𝗦𝗜𝗢𝗡    : ${SESSION_LABEL.replace(/[\[\]]/g, '')}
-┣ ⚙️ 𝗠𝗢𝗗𝗘       : ${BOT_MODE.toUpperCase()}
-┃
-╰━━━━━━━━━━━━━━━━━━━━━━━━╯
-
-       ▱ ▰ 𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 ${config.botName} ▰ ▱`;
+                    // Connect message is ButtonV2 only now — the old image +
+                    // caption + nativeFlow card was removed (it drops in the
+                    // self-chat; ButtonV2 renders there).
                     try {
-                        await sock.sendMessage(selfJid, {
-                            image: { url: CONNECT_IMAGE_URL },
-                            caption: connectCaption,
-                            nativeFlow: [
-                                { text: '📋 Menu', id: `${prefix}menu` },
-                                { text: '💓 Alive', id: `${prefix}alive` },
-                            ],
-                        });
                         // ButtonV2 (legacy reply buttons) below the connect card —
                         // nativeFlow drops in the self-chat, ButtonV2 renders there.
                         // Thumbnail fetch is retried without it so the buttons still
