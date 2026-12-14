@@ -23,7 +23,7 @@
   "author": "Shavendra Dampriya",
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": "22.x"
   },
   "dependencies": {
     "@rexxhayanasi/elaina-baileys": "1.4.7",
