@@ -1,15 +1,39 @@
-// Zero MD — HD WhatsApp Status uploader
+// Zero MD — WhatsApp Status uploader
 // Reply to an image/video with: .upstatus Your title here
+//
+// Method (verified Dec 2026 against Elaina 1.4.7 source + upstream
+// Baileys 7.2.1 + baileys.wiki "Broadcasts & Stories"):
+//   sock.sendMessage('status@broadcast', { image|video, caption,
+//     contextInfo: { featureEligibilities: { canBeReshared: true } } },
+//     { broadcast: true, statusJidList: audience })
+// ONE send for the whole audience. statusJidList is the delivery list:
+// WhatsApp accepts the stanza but shows it to nobody if the list is
+// wrong/empty, so the list must be real contacts + the owner numbers
+// (always included, so the tester can see it) + the bot's own JID.
+// Video statuses are max 90 seconds (WhatsApp Help Center, Nov 2026);
+// longer videos are split into 90s parts. WhatsApp re-encodes status
+// media server-side — there is no HD/original-quality status.
+//
+// Verification: relayMessage only writes the stanza to the socket
+// (sendNode is fire-and-forget), so a resolved sendMessage proves
+// NOTHING. After every send this plugin waits for the server <ack>
+// for the message id (sock.waitForMessage, same mechanism query()
+// uses). Only a clean ack counts as success — then a ✅ react and
+// nothing else. No ack / ack with an error = ❌ react + short error.
+// There is deliberately NO success message.
 import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
-// Status video: always re-encode to WhatsApp-safe HD H.264/AAC (max
+// WhatsApp status video: re-encode to WhatsApp-safe H.264/AAC (max
 // 1080x1920, CRF 18) with a real thumbnail + dimensions. Raw document
 // videos (HEVC/TikTok exports) render black on the sender's own status.
-// Longer than 60s splits into 60s parts posted in order.
+// Longer than 90s splits into 90s parts posted in order.
+const STATUS_VIDEO_MAX_SECONDS = 90;
+const STATUS_ACK_TIMEOUT_MS = 25000;
+
 async function prepareVideo(buffer, secondsHint) {
   const mod = await import('ffmpeg-static');
   const ffmpeg = mod.default || mod.path;
@@ -29,13 +53,13 @@ async function prepareVideo(buffer, secondsHint) {
     const durMatch = probe.err.match(/Duration: (\d+):(\d+):([\d.]+)/);
     const seconds = durMatch
       ? Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3])
-      : Number(secondsHint || 0) || 60;
+      : Number(secondsHint || 0) || STATUS_VIDEO_MAX_SECONDS;
     const parts = [];
-    for (let start = 0, i = 1; start < seconds; start += 60, i++) {
+    for (let start = 0, i = 1; start < seconds; start += STATUS_VIDEO_MAX_SECONDS, i++) {
       const output = path.join(dir, 'part' + i + '.mp4');
       const thumbPath = path.join(dir, 'thumb' + i + '.jpg');
-      const partSeconds = Math.min(60, seconds - start);
-      const enc = await run(['-y', '-v', 'error', '-ss', String(start), '-i', input, '-t', '60',
+      const partSeconds = Math.min(STATUS_VIDEO_MAX_SECONDS, seconds - start);
+      const enc = await run(['-y', '-v', 'error', '-ss', String(start), '-i', input, '-t', String(STATUS_VIDEO_MAX_SECONDS),
         '-vf', "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
         '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
         '-c:a', 'aac', '-b:a', '160k', '-ar', '44100', '-movflags', '+faststart', output]);
@@ -103,15 +127,26 @@ async function download(node, type) {
 }
 const normalizePn = (jid) => {
   const value = String(jid || '').trim();
+  if (!value) return null;
+  if (/^\d+$/.test(value)) return value + '@s.whatsapp.net';
   if (!value.endsWith('@s.whatsapp.net')) return null;
   return value.split(':')[0].split('@')[0] + '@s.whatsapp.net';
 };
-// statusJidList IS the audience: omitted/empty = invisible. A fresh socket
-// knows nobody, so harvest every PN we can prove: synced contacts plus all
-// group participants' phoneNumber fields, always including our own JID.
-async function getViewers(sock) {
+// statusJidList IS the delivery list: omitted/empty = invisible. Build it
+// from every PN we can prove — synced contacts, group participants, the
+// owner numbers (always, so the tester can see the status), and our own
+// JID (so it appears in My Status). The account's real Status privacy
+// list is applied on top: whitelist = only those people, blacklist =
+// everyone except those. The count is never printed anywhere — it is
+// not a guarantee of who can see it (WhatsApp also enforces the
+// account's privacy setting server-side).
+async function getViewers(sock, owners) {
   const own = normalizePn(sock.user?.id || sock.user?.phoneNumber);
   const jids = new Set(own ? [own] : []);
+  for (const owner of owners || []) {
+    const pn = normalizePn(owner);
+    if (pn) jids.add(pn);
+  }
   const source = sock.contacts || sock.store?.contacts || {};
   const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
   for (const [jid, contact] of entries) {
@@ -131,8 +166,6 @@ async function getViewers(sock) {
   } catch (error) {
     console.warn('[UPSTATUS] Group participant harvest failed:', error?.message || error);
   }
-  // Respect the account's real Status privacy list when it can be read:
-  // whitelist = only those people, blacklist = everyone except those.
   try {
     const result = await sock.query({
       tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'status' },
@@ -159,19 +192,36 @@ async function getViewers(sock) {
   }
   return [...jids];
 }
+// Wait for the server <ack> for a sent message stanza. sendMessage only
+// proves the stanza was written to the socket — the ack is the only
+// bot-side proof WhatsApp accepted the status. An ack carrying an error
+// attribute, or no ack within the timeout, means it was NOT posted.
+async function waitForServerAck(sock, messageId) {
+  if (typeof sock.waitForMessage !== 'function') {
+    throw new Error('Status verification is unavailable on this session.');
+  }
+  const ack = await sock.waitForMessage(messageId, STATUS_ACK_TIMEOUT_MS);
+  if (!ack) throw new Error('WhatsApp did not acknowledge the status upload within 25 seconds. It was not posted.');
+  if (ack.tag !== 'ack') throw new Error('Unexpected server response while posting the status.');
+  const error = ack.attrs?.error;
+  if (error) throw new Error('WhatsApp rejected the status upload (server error ' + error + ').');
+  return ack;
+}
 function titleFrom(args) {
   return (Array.isArray(args) ? args.join(' ') : String(args || '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
 }
 export default {
   name: 'upstatus', aliases: ['ups', 'statusup'],
-  desc: 'Upload a replied photo/video to WhatsApp Status in original quality with a title',
+  desc: 'Upload a replied photo/video to WhatsApp Status with a title',
   ownerOnly: true,
   async run(ctx) {
-    const { sock, jid, m, args, reply, isOwner, isSudo } = ctx;
-    if (!isOwner && !isSudo) return reply('❌ Owner only.');
+    const { sock, jid, m, args, reply, isOwner, isSudo, config } = ctx;
+    // Self mode is fully silent for non-owners (the dispatcher also drops
+    // these before the plugin runs); never reply here.
+    if (!isOwner && !isSudo) return;
     const context = getContext(m?.message);
     const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
-    if (!media) return reply('📤 *HD STATUS UPLOADER*\n\nReply to a photo/video and send the command with a title.\n\nExamples:\n.upstatus My New Photo\n.upstatus Night Vibes 🌙\n\nImage/video files sent as documents are also supported.');
+    if (!media) return reply('📤 *STATUS UPLOADER*\n\nReply to a photo/video and send the command with a title.\n\nExamples:\n.upstatus My New Photo\n.upstatus Night Vibes 🌙\n\nImage/video files sent as documents are also supported.');
     if (media.type === 'document') return reply('❌ This document is not an image/video. A PDF or other document cannot be uploaded as a photo/video status.');
     const title = titleFrom(args);
     try {
@@ -179,36 +229,36 @@ export default {
       const buffer = await download(media.node, media.downloadType || media.type);
       const mime = String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4'));
       const caption = title ? { caption: title } : {};
-      const payload = media.type === 'image'
-        ? { image: buffer, mimetype: mime, ...caption }
-        : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
-      const viewers = await getViewers(sock);
-      if (viewers.length <= 1) {
+      const owners = config?.owners || [];
+      const viewers = await getViewers(sock, owners);
+      if (!viewers.length) {
         throw new Error('No Status audience found yet (no synced contacts or groups). Add the bot to a group or chat with contacts first, then try again.');
       }
-      // Latest working method: status@broadcast + broadcast flag + explicit
-      // PN statusJidList audience + reshare eligibility. A resolved send
-      // without key.id is still a successful status post.
       const seconds = Number(media.node.seconds || 0);
       const parts = media.type === 'video'
         ? await prepareVideo(buffer, seconds)
         : [{ buffer }];
-      // EMFILE guard: encrypting for a huge audience at once opens a
-      // device-list file per recipient. Send in sequential audience
-      // chunks of 120 (halving on EMFILE) so every viewer still gets it
-      // without exhausting file descriptors.
-      const sendToAudience = async (payload, audience) => {
+      // ONE send for the whole audience per part (the old code sent one
+      // status per 120-person chunk, i.e. duplicate statuses). Only an
+      // EMFILE/ENFILE error splits the audience in halves, and every
+      // send is gated on the server ack — no ack, no success.
+      const sendStatusPart = async (payload, audience) => {
         try {
-          return await sock.sendMessage('status@broadcast',
+          const sent = await sock.sendMessage('status@broadcast',
             { ...payload, contextInfo: { featureEligibilities: { canBeReshared: true } } },
             { broadcast: true, statusJidList: audience });
+          const id = sent?.key?.id;
+          if (!id) throw new Error('WhatsApp returned no message key for the status upload.');
+          await waitForServerAck(sock, id);
+          console.log('[UPSTATUS] Status part posted, server acked id:', id);
+          return sent;
         } catch (error) {
           if (/EMFILE|ENFILE|too many open files/i.test(error?.message || '') && audience.length > 10) {
             const half = Math.ceil(audience.length / 2);
             console.warn('[UPSTATUS] EMFILE with audience', audience.length, '- retrying in halves');
-            await sendToAudience(payload, audience.slice(0, half));
+            await sendStatusPart(payload, audience.slice(0, half));
             await new Promise(r => setTimeout(r, 1500));
-            return sendToAudience(payload, audience.slice(half));
+            return sendStatusPart(payload, audience.slice(half));
           }
           throw error;
         }
@@ -220,15 +270,12 @@ export default {
           : { video: part.buffer, mimetype: 'video/mp4', gifPlayback: false,
               jpegThumbnail: part.jpegThumbnail, width: part.width, height: part.height, seconds: part.seconds,
               ...(parts.length > 1 ? { caption: (title ? title + ' ' : '') + '(' + (i + 1) + '/' + parts.length + ')' } : caption) };
-        for (let at = 0; at < viewers.length; at += 120) {
-          const audience = viewers.slice(at, at + 120);
-          const sent = await sendToAudience(partPayload, audience);
-          console.log('[UPSTATUS] Status part', i + 1, '/', parts.length, 'audience chunk', at / 120 + 1, '(', audience.length, 'viewers ) id:', sent?.key?.id || '(none returned)');
-          if (at + 120 < viewers.length) await new Promise(r => setTimeout(r, 1200));
-        }
+        await sendStatusPart(partPayload, viewers);
       }
+      // Success = ✅ react only. Never a success message, never an
+      // audience count, never a quality claim.
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
-      return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n👥 *Audience:* ' + viewers.length + ' people' + '\n✦ Original media quality preserved where WhatsApp allows.');
+      return;
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
       return reply('❌ *Status upload failed:* ' + String(error?.message || error).slice(0, 240));
