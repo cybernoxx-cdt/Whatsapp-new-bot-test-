@@ -51,7 +51,14 @@ async function prompt(ctx, text) {
   const flowId = before?.flowId;
   const sent = await ctx.reply(text);
   const current = get(ctx);
-  if (current && current.flowId === flowId) save(ctx, { ...current, promptId: sent?.key?.id || null, busy: false });
+  if (current && current.flowId === flowId) {
+    const id = sent?.key?.id || null;
+    // Keep every menu prompt id for this flow: a numeric reply may quote
+    // ANY of them (old menus stay tappable), and a plain typed number
+    // (no quote) is accepted too — the session is already scoped to this
+    // chat by keyFor. Strict pinning to the latest prompt was the bug.
+    save(ctx, { ...current, promptId: id, promptIds: [...(current.promptIds || []), id].filter(Boolean).slice(-5), busy: false });
+  }
   return sent;
 }
 function quotedMenuId(ctx) {
@@ -186,7 +193,12 @@ async function onMessage(ctx) {
   if (!state) return false;
   const text = String(ctx.text || '').trim();
   if (!/^\d{1,2}$/.test(text)) return false;
-  if (!state.promptId || quotedMenuId(ctx) !== state.promptId) return false;
+  // Lenient prompt pinning: reject only a reply that quotes a message that
+  // is not one of this flow's menus. A plain number (no quote) is accepted
+  // — the session is already scoped to this chat/participant by keyFor.
+  const quoted = quotedMenuId(ctx);
+  const knownPrompts = state.promptIds?.length ? state.promptIds : (state.promptId ? [state.promptId] : []);
+  if (quoted && knownPrompts.length && !knownPrompts.includes(quoted)) return false;
   if (state.busy) return true;
   const n = Number(text);
   save(ctx, { ...state, busy: true });
@@ -208,7 +220,9 @@ async function onMessage(ctx) {
         }
         throw new Error('No downloadable qualities were returned by the API.');
       }
-      save(ctx, { step: 'qualities', title, qualities, info });
+      // Carry the menu prompt ids forward: prompt() appends to them, and
+      // dropping them here made replies quoting the results menu die.
+      save(ctx, { step: 'qualities', title, qualities, info, promptId: state.promptId, promptIds: state.promptIds });
       const imdb = info.imdb ? '\n⭐ IMDb: ' + clean(info.imdb, 40) : '';
       await prompt(ctx, '╭━━〔 🎬 SINHALASUB DOWNLOAD 〕━━╮\n\n🎬 *' + title + '*' + imdb + '\n📦 *Available links:* ' + qualities.length + '\n\n' + qualities.slice(0, 15).map((q, i) => '*' + (i + 1) + '.* ' + q.label + (q.server ? ' — ' + q.server : '') + (q.size ? ' (' + q.size + ')' : '')).join('\n') + '\n\n↪️ Reply with a quality number.\n\n✦ Zero MD');
     } catch (error) {
@@ -221,7 +235,7 @@ async function onMessage(ctx) {
   if (state.step === 'qualities') {
     const quality = state.qualities[n - 1];
     if (!quality) { save(ctx, { ...state, busy: false }); await ctx.reply('❌ Invalid quality number.'); return true; }
-    save(ctx, { step: 'sending', title: state.title });
+    save(ctx, { step: 'sending', title: state.title, promptId: state.promptId, promptIds: state.promptIds });
     await ctx.sock.sendMessage(ctx.jid, { react: { text: '⬇️', key: ctx.m.key } }).catch(() => {});
     try {
       // Baileys fetches the selected media URL and uploads the bytes as a WhatsApp document.

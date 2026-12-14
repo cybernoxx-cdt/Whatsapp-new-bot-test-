@@ -1,0 +1,468 @@
+// Zero MD — Facebook video download (ShaggyTech social API).
+//
+// .fb <facebook video URL> → detail card → quality (SD/HD) → delivery card
+//                             (Video / Audio / Voice Note / Document).
+//
+// SECOND-TAP SAFE BY DESIGN (see SECOND-TAP-AUDIT.md): one stable flowId per
+// flow, created once at fetch and kept across every stage transition. Flow
+// snapshots are keyed by flowId (cinesubz.js rememberMenuFlow pattern),
+// taps are routed by `fb:<flowId>:...`, the busy flag is ALWAYS reset in a
+// `finally`, the session is NEVER deleted after a download, and the
+// promptId check is skipped when the flowId matches. Button ids are
+// self-describing (`fb:<flowId>:deliver:<quality>:<video|audio|voice|document>`)
+// so a tap on an older delivery card still delivers that card's own quality.
+// Downloaded mp4 + extracted mp3 are cached in the flow, so tapping several
+// formats does NOT re-download the video.
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { getPluginSessionKey } from '../lib/plugin-session.js';
+
+const API_BASE = 'https://free.shaggytech.online/api/proxy/v1/social';
+const API_KEY = process.env.SHAGGY_API_KEY || process.env.SHAGGYTECH_API_KEY || '';
+const TTL = 30 * 60 * 1000;
+const MAX_BYTES = 120 * 1024 * 1024;
+const FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
+const sessions = new Map(); // chat key -> current flow
+const menuFlows = new Map(); // chat key -> Map(flowId -> flow snapshot)
+let flowSequence = 0;
+
+const clean = (v, max = 180) => String(v ?? '')
+  .replace(/[\u0000-\u001f\u007f]/g, ' ')
+  .replace(/\s+/g, ' ').trim().slice(0, max);
+const boldFont = (t) => String(t || '').replace(/[A-Za-z0-9]/g, (c) => {
+  const code = c.charCodeAt(0);
+  if (code >= 65 && code <= 90) return String.fromCodePoint(0x1D5D4 + code - 65);
+  if (code >= 97 && code <= 122) return String.fromCodePoint(0x1D5EE + code - 97);
+  return String.fromCodePoint(0x1D7EC + code - 48);
+});
+const fmtDuration = (seconds) => {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
+};
+
+function sessionKey(ctx) { return getPluginSessionKey(ctx); }
+function getSession(ctx) {
+  const session = sessions.get(sessionKey(ctx));
+  if (!session || Date.now() - session.at > TTL) { sessions.delete(sessionKey(ctx)); return null; }
+  session.at = Date.now();
+  return session;
+}
+// Stable flowId: a new id is generated ONLY for a genuinely new flow.
+// Stage transitions keep the same flowId — rotating it is the second-tap bug.
+function setSession(ctx, value) {
+  const flowId = Number.isInteger(value?.flowId) ? value.flowId : ++flowSequence;
+  const session = { ...value, flowId, promptIds: value?.promptIds || [], busy: false, at: Date.now() };
+  sessions.set(sessionKey(ctx), session);
+  rememberMenuFlow(ctx, session);
+  return session;
+}
+function rememberMenuFlow(ctx, session) {
+  if (!session || !Number.isInteger(session.flowId)) return;
+  const key = sessionKey(ctx);
+  let flows = menuFlows.get(key);
+  if (!flows) menuFlows.set(key, flows = new Map());
+  flows.set(session.flowId, { ...session, busy: false, at: Date.now() });
+  for (const [id, flow] of flows) if (Date.now() - flow.at > TTL) flows.delete(id);
+  while (flows.size > 30) flows.delete(flows.keys().next().value);
+}
+function getMenuFlow(ctx, flowId) {
+  const flow = menuFlows.get(sessionKey(ctx))?.get(Number(flowId));
+  if (!flow || Date.now() - flow.at > TTL) return null;
+  return flow;
+}
+function updateMenuFlow(ctx, flowId, patch) {
+  const flows = menuFlows.get(sessionKey(ctx));
+  const flow = flows?.get(Number(flowId));
+  if (flow) flows.set(Number(flowId), { ...flow, ...patch, at: Date.now() });
+}
+function recordPrompt(ctx, flow, sent) {
+  const id = sent?.key?.id;
+  if (!id) return;
+  const promptIds = [...new Set([...(flow.promptIds || []), id])].slice(-10);
+  updateMenuFlow(ctx, flow.flowId, { promptIds });
+  const current = getSession(ctx);
+  if (current?.flowId === flow.flowId) current.promptIds = promptIds;
+}
+
+async function react(ctx, emoji) {
+  try { await ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.m.key } }); } catch {}
+}
+
+// --- media validation (lesson from the 0.01s-video bug) ---
+function isMediaBuffer(buffer, kind) {
+  if (!buffer || buffer.length < 12) return false;
+  if (buffer.toString('ascii', 4, 8) === 'ftyp') return true; // mp4 / m4a / mov
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) return kind === 'video'; // webm / mkv
+  if (kind === 'audio') {
+    if (buffer.toString('ascii', 0, 3) === 'ID3') return true;
+    if (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0) return true; // mp3 frame sync
+    if (buffer.toString('ascii', 0, 4) === 'OggS') return true;
+  }
+  return false;
+}
+function isImageBuffer(buffer) {
+  if (!buffer || buffer.length < 4) return false;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return true; // jpeg
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return true; // png
+  if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') return true;
+  if (buffer.toString('ascii', 0, 4) === 'GIF8') return true;
+  return false;
+}
+
+// Fetch a media file directly (fbcdn link), with validation.
+// Never returns an image as media — throws a clear error instead.
+async function downloadMedia(url, kind) {
+  let u;
+  try { u = new URL(String(url || '')); } catch { throw new Error('Invalid download URL.'); }
+  if (u.protocol !== 'https:') throw new Error('Unsafe download URL blocked.');
+  const response = await fetch(u.toString(), {
+    headers: { accept: kind === 'audio' ? 'audio/*,application/octet-stream,*/*' : 'video/mp4,application/octet-stream,*/*', 'user-agent': 'Mozilla/5.0 ZeroMD/1.0' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(180000)
+  });
+  if (!response.ok) throw new Error('Media host HTTP ' + response.status);
+  if (new URL(response.url || u.toString()).protocol !== 'https:') throw new Error('Unsafe media redirect blocked.');
+  const type = (response.headers.get('content-type') || '').toLowerCase();
+  if (type.includes('text/html') || type.includes('json')) throw new Error('Media host returned a webpage instead of a media file.');
+  if (type.startsWith('image/')) throw new Error('Media host returned an image instead of a ' + kind + ' file.');
+  const declared = Number(response.headers.get('content-length') || 0);
+  if (declared > MAX_BYTES) throw new Error('Media file exceeds the 120 MB limit.');
+  if (!response.body) throw new Error('Empty media response.');
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of response.body) {
+    const b = Buffer.from(chunk);
+    total += b.length;
+    if (total > MAX_BYTES) throw new Error('Media file exceeds the 120 MB limit.');
+    chunks.push(b);
+  }
+  const buffer = Buffer.concat(chunks, total);
+  if (buffer.length < 128) throw new Error('Downloaded media file is invalid.');
+  if (isImageBuffer(buffer)) throw new Error('The download link returned an image instead of a ' + kind + ' file.');
+  if (!isMediaBuffer(buffer, kind)) throw new Error('The downloaded file is not a valid ' + kind + ' file.');
+  return { buffer, type };
+}
+
+async function fetchThumbnail(url) {
+  if (!url) return null;
+  try {
+    const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10000), headers: { accept: 'image/*', 'user-agent': 'Mozilla/5.0 ZeroMD/1.0' } });
+    if (!response.ok || !(response.headers.get('content-type') || '').toLowerCase().startsWith('image/')) return null;
+    const size = Number(response.headers.get('content-length') || 0);
+    if (size > 6 * 1024 * 1024) return null;
+    const buffer = Buffer.from(await response.arrayBuffer());
+    return buffer.length && buffer.length <= 6 * 1024 * 1024 ? buffer : null;
+  } catch { return null; }
+}
+
+// Extract the audio track from an mp4 buffer as MP3 (for the Audio button).
+async function extractAudio(mp4Buffer) {
+  const mod = await import('ffmpeg-static');
+  const ffmpeg = mod.default || mod.path;
+  if (!ffmpeg) throw new Error('FFmpeg binary unavailable.');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zero-fb-'));
+  const input = path.join(dir, 'video.mp4');
+  const output = path.join(dir, 'audio.mp3');
+  try {
+    await fs.writeFile(input, mp4Buffer);
+    await new Promise((resolve, reject) => {
+      const child = spawn(ffmpeg, ['-y', '-v', 'error', '-i', input, '-vn',
+        '-c:a', 'libmp3lame', '-q:a', '4', output], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let err = '';
+      child.stderr.on('data', d => { err = (err + d.toString()).slice(-1800); });
+      child.once('error', reject);
+      child.once('close', code => code === 0 ? resolve() : reject(new Error('Audio extraction failed: ' + clean(err, 250))));
+    });
+    const audio = await fs.readFile(output);
+    if (!isMediaBuffer(audio, 'audio')) throw new Error('Invalid audio track extracted.');
+    return audio;
+  } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+
+// Convert an mp3 buffer to an Opus voice note (same as tiktok.js makeVoice).
+async function makeVoice(buffer) {
+  const mod = await import('ffmpeg-static');
+  const ffmpeg = mod.default || mod.path;
+  if (!ffmpeg) throw new Error('FFmpeg binary unavailable.');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zero-fb-'));
+  const input = path.join(dir, 'audio.mp3');
+  const output = path.join(dir, 'voice.ogg');
+  try {
+    await fs.writeFile(input, buffer);
+    await new Promise((resolve, reject) => {
+      const child = spawn(ffmpeg, ['-y', '-v', 'error', '-i', input, '-vn',
+        '-c:a', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '1',
+        '-application', 'voip', output], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let err = '';
+      child.stderr.on('data', d => { err = (err + d.toString()).slice(-1800); });
+      child.once('error', reject);
+      child.once('close', code => code === 0 ? resolve() : reject(new Error('Audio conversion failed: ' + clean(err, 250))));
+    });
+    const voice = await fs.readFile(output);
+    if (voice.toString('ascii', 0, 4) !== 'OggS') throw new Error('Invalid voice-note output.');
+    return voice;
+  } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+
+// Per-flow download cache: { [quality]: { video?: Buffer, audio?: Buffer } }.
+// The cache object is shared by reference across the session and its flow
+// snapshots (all copies spread the same object), so mutating it in place
+// is visible everywhere — tapping several formats never re-downloads.
+function flowCache(flow) {
+  if (!flow.cache || typeof flow.cache !== 'object') flow.cache = {};
+  return flow.cache;
+}
+// Persist the (shared-reference) cache object into both the flow snapshot
+// and the current session, so the next tap finds it either way.
+function persistCache(ctx, flow) {
+  const cache = flowCache(flow);
+  updateMenuFlow(ctx, flow.flowId, { cache });
+  const current = getSession(ctx);
+  if (current?.flowId === flow.flowId) sessions.set(sessionKey(ctx), { ...current, cache, at: Date.now() });
+}
+async function cachedVideo(ctx, flow, quality) {
+  const cache = flowCache(flow);
+  const entry = cache[quality] || (cache[quality] = {});
+  if (entry.video) return entry.video;
+  const item = flow.item;
+  const variant = item.variants.find(v => v.quality === quality);
+  if (!variant) throw new Error('Invalid quality selection.');
+  const media = await downloadMedia(variant.url, 'video');
+  entry.video = media.buffer;
+  persistCache(ctx, flow);
+  return entry.video;
+}
+async function cachedAudio(ctx, flow, quality) {
+  const cache = flowCache(flow);
+  const entry = cache[quality] || (cache[quality] = {});
+  if (entry.audio) return entry.audio;
+  const video = await cachedVideo(ctx, flow, quality);
+  entry.audio = await extractAudio(video);
+  persistCache(ctx, flow);
+  return entry.audio;
+}
+
+async function api(endpoint, params) {
+  if (!API_KEY) throw new Error('The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
+  const url = new URL(API_BASE + '/' + endpoint);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  url.searchParams.set('api_key', API_KEY);
+  const response = await fetch(url, {
+    headers: { accept: 'application/json', 'user-agent': 'Zero-MD/1.0' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(60000)
+  });
+  if (!response.ok) throw new Error('ShaggyTech API HTTP ' + response.status);
+  const data = await response.json().catch(() => null);
+  if (!data || data.success === false || data.status === false) {
+    throw new Error(clean(data?.message || data?.error || data?.result?.error || 'API request failed', 220));
+  }
+  return data;
+}
+
+function isFacebookUrl(value) {
+  try {
+    const u = new URL(String(value || '').trim());
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    return ['facebook.com', 'fb.watch', 'm.facebook.com', 'web.facebook.com'].includes(host);
+  } catch { return false; }
+}
+
+const fbHelpText = (ctx) => [
+  '╭━━━〔 📘 ' + boldFont('ZERO MD FACEBOOK') + ' 〕━━━╮', '',
+  '🔗 *Download:* `' + ctx.prefix + 'fb <facebook video URL>`', '',
+  '🎬 *On the detail card:* pick SD or HD, then Video / Audio / Voice Note / Document', '',
+  '> ✦ Zero MD'
+].join('\n');
+
+function parseResult(payload) {
+  const r = payload?.result || {};
+  if (r.ok === false || r.error) throw new Error(clean(r.error || 'Facebook download failed', 220));
+  const variants = (Array.isArray(r.variants) ? r.variants : [])
+    .filter(v => v && typeof v.url === 'string' && /^https:\/\//i.test(v.url) && (v.kind === 'video' || !v.kind))
+    .map(v => ({ quality: String(v.quality || 'SD').toUpperCase(), url: v.url }))
+    .filter((v, i, arr) => arr.findIndex(x => x.quality === v.quality) === i);
+  return {
+    title: clean(r.title || 'Facebook Video', 160),
+    uploader: clean(r.uploader || 'Facebook', 70),
+    durationSec: Number(r.duration) || 0,
+    thumbnail: typeof r.thumbnail === 'string' && /^https:\/\//i.test(r.thumbnail) ? r.thumbnail : '',
+    url: typeof r.sourceUrl === 'string' && /^https:\/\//i.test(r.sourceUrl) ? r.sourceUrl : '',
+    variants
+  };
+}
+
+async function sendCard(ctx, flow, body, buttons) {
+  const thumbnail = await fetchThumbnail(flow.item?.thumbnail || '');
+  const nativeFlow = buttons.map(b => ({ text: b.text, id: 'fb:' + flow.flowId + ':' + b.id }));
+  let sent;
+  try {
+    sent = await ctx.sock.sendMessage(ctx.jid,
+      { ...(thumbnail ? { image: thumbnail, mimetype: 'image/jpeg', caption: body } : { text: body }), footer: FOOTER, nativeFlow },
+      { quoted: ctx.m });
+  } catch (error) {
+    console.warn('[FB CARD] Card failed; retrying text buttons:', error?.message || error);
+    sent = await ctx.sock.sendMessage(ctx.jid, { text: body, footer: FOOTER, nativeFlow }, { quoted: ctx.m });
+  }
+  recordPrompt(ctx, flow, sent);
+  return sent;
+}
+
+async function detailCard(ctx, flow) {
+  const item = flow.item;
+  const lines = [
+    '┌ *📘 FACEBOOK DL 📘* ┐', '',
+    '┌ *VIDEO INFO* ┐',
+    '🎵 *Title:* ' + item.title,
+    '👤 *Uploader:* ' + item.uploader
+  ];
+  if (item.durationSec) lines.push('⏱️ *Time:* ' + fmtDuration(item.durationSec));
+  if (item.url) lines.push('🔗 *Url:* ' + item.url);
+  lines.push('', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
+  const buttons = item.variants.map(v => ({ id: 'quality:' + v.quality, text: '🎬 ' + v.quality }));
+  return sendCard(ctx, flow, lines.join('\n'), buttons);
+}
+
+async function deliveryCard(ctx, flow, quality) {
+  const item = flow.item;
+  const lines = [
+    '╭━━━〔 🎬 ' + boldFont('VIDEO DELIVERY') + ' 〕━━━╮', '',
+    '🎬 *' + item.title + '*',
+    '🎞️ *Quality:* *' + quality + '*', '',
+    '👇 *Choose delivery format:*'
+  ].join('\n');
+  // Build the update from the stored snapshot so the in-flight busy flag
+  // (set by onMessage) is preserved until the finally resets it.
+  const stored = getMenuFlow(ctx, flow.flowId) || flow;
+  const next = { ...stored, stage: 'delivery', quality };
+  updateMenuFlow(ctx, flow.flowId, next);
+  const current = getSession(ctx);
+  if (current?.flowId === flow.flowId) sessions.set(sessionKey(ctx), { ...current, ...next, at: Date.now() });
+  return sendCard(ctx, { ...flow, stage: 'delivery', quality }, lines, [
+    { id: 'deliver:' + quality + ':video', text: '🎬 Video' },
+    { id: 'deliver:' + quality + ':audio', text: '🎵 Audio' },
+    { id: 'deliver:' + quality + ':voice', text: '🎙️ Voice Note' },
+    { id: 'deliver:' + quality + ':document', text: '📄 Document' }
+  ]);
+}
+
+async function deliver(ctx, flow, quality, format) {
+  const item = flow.item;
+  const variant = item.variants.find(v => v.quality === quality);
+  if (!variant) { await ctx.reply('❌ Invalid quality selection.'); return; }
+  await react(ctx, '⏳');
+  const name = clean(item.title, 80).replace(/[\\/:*?"<>|]/g, '_') || 'facebook-video';
+  const caption = '╭━━━〔 ✨ ' + boldFont('ZERO MD') + ' 〕━━━╮\n\n🎬 *' + item.title + '*\n🎞️ *Quality:* *' + quality + '*\n\n> ✦ Zero MD';
+  try {
+    // The mp4 is downloaded once per quality and cached in the flow; the
+    // audio track is extracted once from it and cached too.
+    if (format === 'video') {
+      const video = await cachedVideo(ctx, flow, quality);
+      await ctx.sock.sendMessage(ctx.jid, { video, mimetype: 'video/mp4', fileName: name + '.mp4', caption }, { quoted: ctx.m });
+    } else if (format === 'document') {
+      const video = await cachedVideo(ctx, flow, quality);
+      await ctx.sock.sendMessage(ctx.jid, { document: video, mimetype: 'video/mp4', fileName: name + '.mp4', caption }, { quoted: ctx.m });
+    } else if (format === 'audio') {
+      const audio = await cachedAudio(ctx, flow, quality);
+      await ctx.sock.sendMessage(ctx.jid, { audio, mimetype: 'audio/mpeg', fileName: name + '.mp3', caption, ptt: false }, { quoted: ctx.m });
+    } else if (format === 'voice') {
+      const audio = await cachedAudio(ctx, flow, quality);
+      const voice = await makeVoice(audio);
+      await ctx.sock.sendMessage(ctx.jid, { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: ctx.m });
+    } else {
+      await ctx.reply('❌ Invalid format selection.');
+      return;
+    }
+    await react(ctx, '✅');
+  } catch (e) {
+    console.error('[FB DOWNLOAD]', e?.stack || e);
+    await react(ctx, '❌');
+    await ctx.reply('❌ *Facebook download failed*\n' + clean(e?.message || 'Unknown error', 220));
+  }
+}
+
+const facebookPlugin = {
+  name: 'fb',
+  aliases: ['facebook', 'fbdl'],
+  desc: 'Download a Facebook video in SD or HD as video, audio, voice note or document',
+  category: 'download',
+  ownerOnly: false,
+
+  async run(ctx) {
+    const input = clean(ctx.text, 240);
+    if (!input) return ctx.reply(fbHelpText(ctx));
+    if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
+    if (!isFacebookUrl(input)) return ctx.reply('❌ Please provide a valid Facebook video URL.');
+    try {
+      await react(ctx, '🔎');
+      const data = await api('fb', { url: input });
+      const item = parseResult(data);
+      if (!item.variants.length) return ctx.reply('❌ *No downloadable video found for this link.*');
+      const flow = setSession(ctx, { stage: 'detail', item, quality: null });
+      return detailCard(ctx, flow);
+    } catch (e) {
+      console.error('[FB FETCH]', e?.stack || e);
+      await react(ctx, '❌');
+      return ctx.reply('❌ *Facebook download failed*\n' + clean(e?.message || 'Unknown error', 220));
+    }
+  },
+
+  async onMessage(ctx) {
+    const match = String(ctx.text || '').trim().match(/^fb:(\d+):(.+)$/);
+    if (!match) return false;
+    const flowId = Number(match[1]);
+    let flow = getMenuFlow(ctx, flowId);
+    if (!flow) {
+      const s = getSession(ctx);
+      if (s?.flowId === flowId) flow = s;
+    }
+    if (!flow) return false;
+    // flowId match is sufficient routing: do NOT pin promptId strictly —
+    // a tap may quote any prompt sent for this flow (or none).
+    if (flow.busy) return true;
+    const action = match[2];
+    updateMenuFlow(ctx, flowId, { busy: true });
+    const current = getSession(ctx);
+    if (current?.flowId === flowId) sessions.set(sessionKey(ctx), { ...current, busy: true, at: Date.now() });
+    try {
+      if (action.startsWith('quality:')) {
+        const quality = action.slice('quality:'.length);
+        if (!flow.item.variants.some(v => v.quality === quality)) {
+          await ctx.reply('❌ Invalid quality selection.');
+          return true;
+        }
+        await deliveryCard(ctx, flow, quality);
+        return true;
+      }
+      if (action.startsWith('deliver:')) {
+        const parts = action.split(':');
+        const quality = parts[1];
+        const format = parts[2];
+        if (!['video', 'audio', 'voice', 'document'].includes(format)) {
+          await ctx.reply('❌ Invalid format selection.');
+          return true;
+        }
+        // Session is deliberately NOT deleted after a download, so the
+        // other format (or another quality) on the same card stays tappable.
+        await deliver(ctx, flow, quality, format);
+        return true;
+      }
+      return false;
+    } catch (e) {
+      console.error('[FB TAP]', e?.stack || e);
+      await react(ctx, '❌');
+      await ctx.reply('❌ *Facebook failed*\n' + clean(e?.message || 'Unknown error', 220));
+      return true;
+    } finally {
+      // Busy is ALWAYS reset — no branch can stall later taps.
+      updateMenuFlow(ctx, flowId, { busy: false });
+      const cur = getSession(ctx);
+      if (cur?.flowId === flowId && cur.busy) sessions.set(sessionKey(ctx), { ...cur, busy: false, at: Date.now() });
+    }
+  }
+};
+
+export default facebookPlugin;

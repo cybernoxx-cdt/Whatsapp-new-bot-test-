@@ -23,7 +23,11 @@ const safeHttps = value => {
   } catch { return ''; }
 };
 function save(map, key, value) {
-  map.set(key, { ...value, id: ++sequence, at: Date.now() });
+  // Keep the current menu's id on stage transitions — minting a new id on
+  // every save was the second-tap bug (menu rows carry the old id).
+  // A new id is generated only when no id is passed (new search).
+  const id = Number.isInteger(value?.id) ? value.id : ++sequence;
+  map.set(key, { ...value, id, at: Date.now() });
   if (map.size > 400) {
     for (const [k, v] of map) if (Date.now() - v.at > TTL) map.delete(k);
     while (map.size > 400) map.delete(map.keys().next().value);
@@ -67,7 +71,9 @@ function nativeRows(session, rows, title, buttonText = 'Choose Option') {
     sections: [{
       title,
       rows: rows.slice(0, 10).map((row, i) => ({
-        id: 'xnxx:' + session.id + ':' + (i + 1),
+        // Row ids are self-describing (result:/fmt:) so a tap on an older
+        // menu resolves its own item even after the session moved on.
+        id: 'xnxx:' + session.id + ':' + (row.id || (i + 1)),
         title: clean(row.title, 24),
         description: clean(row.description || '', 72)
       }))
@@ -213,6 +219,7 @@ export default {
       save(sessions, key, { mode: 'results', results, query });
       const session = get(sessions, key);
       const rows = results.map((item, i) => ({
+        id: 'result:' + (i + 1),
         title: (i + 1) + '. ' + item.title,
         description: item.meta || 'Select this result'
       }));
@@ -232,7 +239,10 @@ export default {
     if (!session) return false;
     const value = String(c.text || '').trim();
     const context = getContextInfo(c.m?.message);
-    if (context.stanzaId && session.promptId && context.stanzaId !== session.promptId) return false;
+    // Button taps carry their own routing id (xnxx:<id>:result:/fmt:) — do
+    // not reject a tap on an older menu for quoting that older menu. Only
+    // plain-text replies (URL / number) are pinned to the latest prompt.
+    if (!/^xnxx:\d+:/.test(value) && context.stanzaId && session.promptId && context.stanzaId !== session.promptId) return false;
 
     if (session.mode === 'await_url') {
       const page = safeXnxxPage(value);
@@ -250,12 +260,12 @@ export default {
         const body = await api('/api/adult/xnxx/download', { url: page });
         const options = parseDownloads(body);
         if (!options.length) return say(c, '❌ The API did not return low/high or saveLow/saveHigh links.');
-        save(sessions, key, { mode: 'formats', title: session.title, options });
+        save(sessions, key, { id: session.id, mode: 'formats', title: session.title, options, results: session.results });
         const current = get(sessions, key);
         const rows = [];
         for (const option of options) {
-          rows.push({ title: option.label + ' • Video', description: 'Send as playable WhatsApp video' });
-          rows.push({ title: option.label + ' • Document', description: 'Send as MP4 file attachment' });
+          rows.push({ id: 'fmt:' + (rows.length + 1), title: option.label + ' • Video', description: 'Send as playable WhatsApp video' });
+          rows.push({ id: 'fmt:' + (rows.length + 1), title: option.label + ' • Document', description: 'Send as MP4 file attachment' });
         }
         return sendNative(c, '╭━━〔 🎬 XNXX DOWNLOAD 〕━━╮\n\n*' + clean(session.title, 140) + '*\n\nChoose the quality and delivery format.', current, rows, 'QUALITY & FORMAT', 'Choose Format');
       } catch (error) {
@@ -265,18 +275,26 @@ export default {
       }
     }
 
-    const match = value.match(/^xnxx:(\d+):(\d{1,2})$/);
+    // Button ids are self-describing (result:/fmt:) so a tap on an older
+    // menu resolves its own item even after the session moved on — the old
+    // code routed every numbered tap by the CURRENT mode, so tapping
+    // result 2 on the search menu after picking result 1 delivered
+    // result 1's format instead. A plain typed number (or an old-style
+    // id) still routes by the current mode (latest menu), as before.
+    const match = value.match(/^xnxx:(\d+):(?:(result|fmt):)?(\d{1,2})$/);
     if (!match && !/^\d{1,2}$/.test(value)) return false;
     if (match && Number(match[1]) !== session.id) return false;
-    const index = Number(match ? match[2] : value) - 1;
+    const kind = match?.[2];
+    const index = Number(match ? match[3] : value) - 1;
     if (session.busy) return true;
     sessions.set(key, { ...session, busy: true, at: Date.now() });
     try {
-      if (session.mode === 'results') {
+      const mode = kind === 'result' ? 'results' : kind === 'fmt' ? 'formats' : session.mode;
+      if (mode === 'results') {
         const item = session.results[index];
         if (!item) { await say(c, '❌ Invalid result selection.'); return true; }
         if (!item.url) {
-          save(sessions, key, { mode: 'await_url', title: item.title, query: session.query });
+          save(sessions, key, { id: session.id, mode: 'await_url', title: item.title, query: session.query, results: session.results });
           await say(c, '⚠️ The search API did not return a URL for this result.\n\n*' + clean(item.title, 140) + '*\n\nReply with the public XNXX page URL of this video. The download API will then resolve the qualities.');
           return true;
         }
@@ -285,19 +303,19 @@ export default {
         const body = await api('/api/adult/xnxx/download', { url: page });
         const options = parseDownloads(body);
         if (!options.length) { await say(c, '❌ The API did not return download options.'); return true; }
-        save(sessions, key, { mode: 'formats', title: item.title, options });
+        save(sessions, key, { id: session.id, mode: 'formats', title: item.title, options, results: session.results });
         const current = get(sessions, key);
         const rows = [];
         for (const option of options) {
-          rows.push({ title: option.label + ' • Video', description: 'Send as playable WhatsApp video' });
-          rows.push({ title: option.label + ' • Document', description: 'Send as MP4 file attachment' });
+          rows.push({ id: 'fmt:' + (rows.length + 1), title: option.label + ' • Video', description: 'Send as playable WhatsApp video' });
+          rows.push({ id: 'fmt:' + (rows.length + 1), title: option.label + ' • Document', description: 'Send as MP4 file attachment' });
         }
         await sendNative(c, '╭━━〔 🎬 XNXX DOWNLOAD 〕━━╮\n\n*' + clean(item.title, 140) + '*\n\nChoose the quality and delivery format.', current, rows, 'QUALITY & FORMAT', 'Choose Format');
         return true;
       }
-      if (session.mode === 'formats') {
+      if (mode === 'formats') {
         const optionIndex = Math.floor(index / 2);
-        const option = session.options[optionIndex];
+        const option = session.options?.[optionIndex];
         if (!option) { await say(c, '❌ Invalid quality selection.'); return true; }
         const format = index % 2 === 0 ? 'video' : 'document';
         await deliver(c, session, option, format);

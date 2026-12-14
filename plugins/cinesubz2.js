@@ -34,11 +34,21 @@ function getSession(c) {
   return value;
 }
 function setSession(c, value) {
-  sessions.set(sessionKey(c), { ...value, id: ++sequence, at: Date.now() });
+  // Keep the current flow's id on stage transitions — minting a new id on
+  // every call was the second-tap bug (menu buttons carry the old id).
+  // A new id is generated only for a genuinely new search (no id passed).
+  const id = Number.isInteger(value?.id) ? value.id : ++sequence;
+  sessions.set(sessionKey(c), { ...value, id, at: Date.now() });
   if (sessions.size > 800) {
     const oldest = [...sessions.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 150);
     for (const [key] of oldest) sessions.delete(key);
   }
+}
+// Fields every menu of a flow needs: a tap on an older menu must still
+// resolve its own items even after the session moved on to a later stage.
+function keepFlow(c) {
+  const s = getSession(c) || {};
+  return { items: s.items, seasons: s.seasons, season: s.season, choices: s.choices };
 }
 async function prompt(c, text) {
   const session = getSession(c);
@@ -246,7 +256,9 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   const sections = Array.isArray(options.sections) ? options.sections.map(section => ({ title: clean(section.title, 40), rows: (section.rows || []).slice(0, 10).map((row, index) => ({ id: row.id, title: clean(String(index + 1) + '. Select', 24), description: clean([row.title, row.description].filter(Boolean).join(' • '), 72) })) })).filter(section => section.rows.length) : [];
   const rows = labels.slice(0, 10).map((label, index) => {
     const value = String(label).replace(/^\d+\.\s*/, ''), parts = value.split(' — ');
-    return { id: 'cz2:' + id + ':' + (index + 1), title: clean((index + 1) + '. ' + parts[0], 24), description: clean(parts.slice(1).join(' — ') || value, 72) };
+    // Menu kind in the row id: a tap routes by the menu it came from, not
+    // by the session's current mode (see replySelection).
+    return { id: 'cz2:' + id + ':' + (options.menuKind || 'pick') + ':' + (index + 1), title: clean((index + 1) + '. ' + parts[0], 24), description: clean(parts.slice(1).join(' — ') || value, 72) };
   });
   const nativeFlow = sections.length ? [{ text: options.buttonText || 'Select Title', sections }] : rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
   const payload = { ...(options.image ? { image: { url: options.image }, caption: text } : { text }), footer: '✦ Zero MD', ...(nativeFlow.length ? { nativeFlow } : {}), ...(cards.length ? { cards: cards.slice(0, 10) } : {}) };
@@ -277,10 +289,11 @@ async function search(c, query, filter = 'all', page = 1) {
   const labels = items.map((item, index) => (index + 1) + '. ' + (item.kind === 'tv' ? '📺 ' : '🎬 ') + item.title);
   const visibleMovies = items.filter(item => item.kind === 'movie'), visibleShows = items.filter(item => item.kind === 'tv');
   const current = getSession(c);
-  const sections = [{ title: '🎬 MOVIES', rows: visibleMovies.map(item => ({ id: 'cz2:' + current.id + ':' + (items.indexOf(item) + 1), title: item.title, description: item.year ? String(item.year) : 'Movie' })) }, { title: '📺 TV SERIES', rows: visibleShows.map(item => ({ id: 'cz2:' + current.id + ':' + (items.indexOf(item) + 1), title: item.title, description: 'TV Series' })) }];
+  const sections = [{ title: '🎬 MOVIES', rows: visibleMovies.map(item => ({ id: 'cz2:' + current.id + ':results:' + (items.indexOf(item) + 1), title: item.title, description: item.year ? String(item.year) : 'Movie' })) }, { title: '📺 TV SERIES', rows: visibleShows.map(item => ({ id: 'cz2:' + current.id + ':results:' + (items.indexOf(item) + 1), title: item.title, description: 'TV Series' })) }];
   return promptWithButtons(c, searchMenu(query || (filter === 'movies' ? 'Movies' : filter === 'tvshows' ? 'TV Shows' : filter.slice(6)), visibleMovies, visibleShows), [], [], { image: 'https://file.dnuz.top/f2fuok.jpeg', buttonText: 'Select Title', sections });
 }
 async function openDetails(c, item) {
+  const flowId = getSession(c)?.id; // stage transitions keep this flow's id
   const body = await api('/api/detail', { url: item.url, resolveDownloads: 'true' }, { timeout: 90000 });
   const data = rootData(body), objects = objectsDeep(data);
   const title = firstText(objects, ['title', 'name']) || item.title;
@@ -317,13 +330,13 @@ async function openDetails(c, item) {
     if (qualities.length) {
       qualities = qualities.slice(0, 9);
       lines.push('', '*⬇️ SELECT DOWNLOAD QUALITY*', 'Choose a resolution from the list below.');
-      setSession(c, { mode: 'qualities', title, sourceUrl: item.url, qualities, detailText: lines.join('\n'), detailPoster: poster, hasDetailsOption: true });
+      setSession(c, { ...keepFlow(c), id: flowId, mode: 'qualities', title, sourceUrl: item.url, qualities, detailText: lines.join('\n'), detailPoster: poster, hasDetailsOption: true });
     } else lines.push('', '❌ Download qualities are not available.');
   }
   lines.push('', '✦ *Zero MD*');
   const session = getSession(c);
   const rows = item.kind !== 'tv' && qualities.length
-    ? [...qualities.map((q, i) => ({ id: 'cz2:' + session.id + ':' + (i + 1), title: clean('🎥 ' + q.quality, 24), description: clean(q.size || 'File size unavailable', 72) })), { id: 'cz2:' + session.id + ':10', title: 'ℹ️ Movie Details Card', description: 'View full movie information' }]
+    ? [...qualities.map((q, i) => ({ id: 'cz2:' + session.id + ':quality:' + (i + 1), title: clean('🎥 ' + q.quality, 24), description: clean(q.size || 'File size unavailable', 72) })), { id: 'cz2:' + session.id + ':details', title: 'ℹ️ Movie Details Card', description: 'View full movie information' }]
     : [];
   const nativeFlow = rows.length ? [{ text: 'Select Quality', sections: [{ title: 'Download Options', rows }] }] : [];
   let sent;
@@ -334,9 +347,9 @@ async function openDetails(c, item) {
   if (item.kind === 'tv') {
     const seasons = seasonRecords(data);
     if (!seasons.length) return say(c, '*❌ This series has no seasons/episodes in the API response.*');
-    setSession(c, { mode: 'tv', title, seasons, choices: seasons });
+    setSession(c, { ...keepFlow(c), id: flowId, mode: 'tv', title, seasons, choices: seasons });
     const currentTv = getSession(c);
-    const rows = seasons.slice(0, 10).map((season, index) => ({ id: 'cz2:' + currentTv.id + ':' + (index + 1), title: 'Season ' + clean(season.number, 8), description: season.episodes.length + ' Episodes' }));
+    const rows = seasons.slice(0, 10).map((season, index) => ({ id: 'cz2:' + currentTv.id + ':season:' + (index + 1), title: 'Season ' + clean(season.number, 8), description: season.episodes.length + ' Episodes' }));
     return promptWithButtons(c, '*📺 ' + bold(title) + '*\n\nChoose a season to view its episodes.', [], [], { buttonText: 'Select Season', sections: [{ title: '📺 SEASONS', rows }] });
   }
   return true;
@@ -354,8 +367,8 @@ async function episodeQualities(c, episode, title) {
     }
   }
   if (!qualities.length) return say(c, '*❌ No qualities for this episode.*');
-  setSession(c, { mode: 'qualities', title: title + ' — S' + (episode.seasonNumber || '') + 'E' + episode.number, sourceUrl: episode.url, qualities: qualities.slice(0, 10) });
-  return promptWithButtons(c, qualityMenu(episode.title, qualities), qualities.slice(0, 10).map(q => '🎥 ' + q.quality + ' — ' + (q.size || 'File size unavailable')), [], { buttonText: 'Select Quality', sectionTitle: 'Download Options' });
+  setSession(c, { ...keepFlow(c), id: getSession(c)?.id, mode: 'qualities', title: title + ' — S' + (episode.seasonNumber || '') + 'E' + episode.number, sourceUrl: episode.url, qualities: qualities.slice(0, 10) });
+  return promptWithButtons(c, qualityMenu(episode.title, qualities), qualities.slice(0, 10).map(q => '🎥 ' + q.quality + ' — ' + (q.size || 'File size unavailable')), [], { buttonText: 'Select Quality', sectionTitle: 'Download Options', menuKind: 'quality' });
 }
 async function resolveSelected(c, session, selected) {
   const quality = selected.quality || qualityName(selected);
@@ -408,8 +421,8 @@ async function prepareSeason(c, session, season) {
   if (!prepared.length) return say(c, '*❌ No download qualities found for this season.*');
   const common = prepared[0].qualities.filter(q => prepared.every(entry => entry.qualities.some(other => qualityKey(other) === qualityKey(q))));
   if (!common.length) return say(c, '*❌ No common quality for all episodes.*');
-  setSession(c, { mode: 'bulk', title: session.title, season, prepared, qualities: common });
-  return promptWithButtons(c, qualityMenu(session.title + ' — Season ' + season.number, common), common.slice(0, 10).map(q => '🎥 ' + q.quality + ' — ' + (q.size || 'File size unavailable')), [], { buttonText: 'Select Quality', sectionTitle: 'Download Options' });
+  setSession(c, { ...keepFlow(c), id: getSession(c)?.id, mode: 'bulk', title: session.title, season, prepared, qualities: common });
+  return promptWithButtons(c, qualityMenu(session.title + ' — Season ' + season.number, common), common.slice(0, 10).map(q => '🎥 ' + q.quality + ' — ' + (q.size || 'File size unavailable')), [], { buttonText: 'Select Quality', sectionTitle: 'Download Options', menuKind: 'bulkquality' });
 }
 async function deliverSeason(c, session, quality) {
   let sent = 0;
@@ -445,51 +458,67 @@ async function showEpisodePage(c, session, page = 0) {
   ];
   const hasNext = start + pageSize < session.season.episodes.length;
   if (hasNext) choices.push({ type: 'next', page: page + 1 });
-  setSession(c, { mode: 'tv_episodes', title: session.title, season: session.season, choices, page });
+  setSession(c, { ...keepFlow(c), id: getSession(c)?.id, mode: 'tv_episodes', title: session.title, season: session.season, choices, page });
   const current = getSession(c);
   const rows = choices.map((choice, index) => choice.type === 'bulk'
-    ? { id: 'cz2:' + current.id + ':' + (index + 1), title: '📦 All Episodes', description: 'Download complete season' }
+    ? { id: 'cz2:' + current.id + ':bulk:' + (index + 1), title: '📦 All Episodes', description: 'Download complete season' }
     : choice.type === 'next'
-      ? { id: 'cz2:' + current.id + ':' + (index + 1), title: '➡️ More Episodes', description: 'Continue to next episode list' }
-      : { id: 'cz2:' + current.id + ':' + (index + 1), title: 'Episode ' + clean(choice.episode.number, 8), description: clean(choice.episode.title || 'Select episode', 70) });
+      ? { id: 'cz2:' + current.id + ':next:' + (index + 1), title: '➡️ More Episodes', description: 'Continue to next episode list' }
+      : { id: 'cz2:' + current.id + ':episode:' + (index + 1), title: 'Episode ' + clean(choice.episode.number, 8), description: clean(choice.episode.title || 'Select episode', 70) });
   return promptWithButtons(c, '*📺 ' + bold(session.title) + ' — Season ' + clean(session.season.number, 8) + '*\n\nChoose an episode or download the complete season.', [], [], { buttonText: 'Select Episode', sections: [{ title: '🎞️ EPISODES ' + (page + 1), rows }] });
 }
-async function choose(c, number) {
+async function choose(c, number, kind = null) {
   const session = getSession(c);
   if (!session) return false;
   await react(c, '⬇️');
-  if (session.mode === 'results') {
-    const item = session.items[number - 1];
+  // Route by the menu kind named in the button id when present; a plain
+  // typed number (or an old-style id) still routes by the current mode
+  // (latest menu), as before.
+  const route = kind === 'results' ? 'results'
+    : kind === 'season' ? 'tv'
+    : kind === 'episode' || kind === 'bulk' || kind === 'next' ? 'tv_episodes'
+    : kind === 'quality' ? 'qualities'
+    : kind === 'bulkquality' ? 'bulk'
+    : kind === 'details' ? 'details'
+    : session.mode;
+  if (route === 'details') {
+    const caption = (session.detailText || ('*🎬 ' + bold(session.title) + '*')) + '\n\n✦ *Zero MD*';
+    await c.sock.sendMessage(c.jid, { image: { url: session.detailPoster || 'https://file.dnuz.top/f2fuok.jpeg' }, caption }, { quoted: c.m });
+    return true;
+  }
+  if (route === 'results') {
+    const item = session.items?.[number - 1];
     if (!item) return say(c, '*❌ Invalid result number.*'), true;
     await openDetails(c, item);
     return true;
   }
-  if (session.mode === 'tv') {
-    const season = session.seasons[number - 1];
+  if (route === 'tv') {
+    const season = session.seasons?.[number - 1];
     if (!season) return say(c, '*❌ Invalid season number.*'), true;
     return showEpisodePage(c, { title: session.title, season }, 0);
   }
-  if (session.mode === 'tv_episodes') {
-    const choice = session.choices[number - 1];
+  if (route === 'tv_episodes') {
+    const choice = session.choices?.[number - 1];
     if (!choice) return say(c, '*❌ Invalid episode number.*'), true;
     if (choice.type === 'next') return showEpisodePage(c, session, choice.page);
     if (choice.type === 'bulk') await prepareSeason(c, session, choice.season);
     else await episodeQualities(c, { ...choice.episode, seasonNumber: choice.season.number }, session.title);
     return true;
   }
-  if (session.mode === 'qualities' && session.hasDetailsOption && number === 10) {
-    const caption = (session.detailText || ('*🎬 ' + bold(session.title) + '*')) + '\n\n✦ *Zero MD*';
-    await c.sock.sendMessage(c.jid, { image: { url: session.detailPoster || 'https://file.dnuz.top/f2fuok.jpeg' }, caption }, { quoted: c.m });
-    return true;
-  }
-  if (session.mode === 'qualities') {
-    const selected = session.qualities[number - 1];
+  if (route === 'qualities') {
+    // Legacy number-10 details row, for plain-number replies.
+    if (!kind && session.hasDetailsOption && number === 10) {
+      const caption = (session.detailText || ('*🎬 ' + bold(session.title) + '*')) + '\n\n✦ *Zero MD*';
+      await c.sock.sendMessage(c.jid, { image: { url: session.detailPoster || 'https://file.dnuz.top/f2fuok.jpeg' }, caption }, { quoted: c.m });
+      return true;
+    }
+    const selected = session.qualities?.[number - 1];
     if (!selected) return say(c, '*❌ Invalid quality number.*'), true;
     await sendSelected(c, session, selected);
     return true;
   }
-  if (session.mode === 'bulk') {
-    const selected = session.qualities[number - 1];
+  if (route === 'bulk') {
+    const selected = session.qualities?.[number - 1];
     if (!selected) return say(c, '*❌ Invalid quality number.*'), true;
     await deliverSeason(c, session, selected);
     return true;
@@ -499,9 +528,16 @@ async function choose(c, number) {
 async function replySelection(c, value) {
   const session = getSession(c);
   if (!session) return false;
-  const button = value.match(/^cz2:(\d+):(\d{1,3})$/);
+  // Button ids are self-describing (results:/season:/episode:/quality:/...)
+  // so a tap on an older menu routes by the menu it came from, not by the
+  // session's CURRENT mode — the old code routed every numbered tap by
+  // mode, so tapping result 2 on the search menu after picking result 1
+  // downloaded result 1's quality 2 instead of showing result 2.
+  const button = value.match(/^cz2:(\d+):([a-z]+)(?::(\d{1,3}))?$/);
+  const legacy = !button && value.match(/^cz2:(\d+):(\d{1,3})$/);
   if (button && Number(button[1]) !== session.id) return false;
-  if (!button && !/^\d{1,3}$/.test(value)) return false;
+  if (legacy && Number(legacy[1]) !== session.id) return false;
+  if (!button && !legacy && !/^\d{1,3}$/.test(value)) return false;
 
   // Baileys/WhatsApp may omit quoted stanza metadata on self-chat replies,
   // and some message types wrap contextInfo differently. The active session
@@ -529,10 +565,13 @@ async function replySelection(c, value) {
     if (!next) break;
     message = next;
   }
-  if (context.stanzaId && session.promptId && context.stanzaId !== session.promptId) return false;
+  // Button taps carry their own routing id, so the promptId check must not
+  // reject a tap on an older menu (its stanzaId quotes that older menu).
+  // Only plain-number replies are pinned to the latest prompt.
+  if (!button && !legacy && context.stanzaId && session.promptId && context.stanzaId !== session.promptId) return false;
   if (session.busy) return true;
   sessions.set(sessionKey(c), { ...session, busy: true, at: Date.now() });
-  try { return await choose(c, button ? Number(button[2]) : Number(value)); }
+  try { return await choose(c, button ? Number(button[3] || 0) : legacy ? Number(legacy[2]) : Number(value), button ? button[2] : null); }
   catch (error) {
     console.error('[CINESUBZ2]', error?.stack || error);
     await say(c, '*❌ CineSubz 2 error:* ' + bold(error.message || 'Unknown error'));
@@ -611,7 +650,7 @@ export default {
         const items = [...movies, ...shows];
         if (!items.length) return say(c, '*No browseable results from the home endpoint.*');
         setSession(c, { mode: 'results', items });
-        return promptWithButtons(c, searchMenu('Trending / Home', movies, shows), items.slice(0, 10).map((item, index) => (index + 1) + '. ' + (item.kind === 'tv' ? '📺 ' : '🎬 ') + item.title), [], { image: '${banner}', buttonText: 'Select Title', sectionTitle: 'Trending / Home' });
+        return promptWithButtons(c, searchMenu('Trending / Home', movies, shows), items.slice(0, 10).map((item, index) => (index + 1) + '. ' + (item.kind === 'tv' ? '📺 ' : '🎬 ') + item.title), [], { image: '${banner}', buttonText: 'Select Title', sectionTitle: 'Trending / Home', menuKind: 'results' });
       }
       if (first === 'movies' || first === 'movie') return search(c, '', 'movies', Number(parts[1]) > 0 ? Number(parts[1]) : 1);
       if (first === 'tvshows' || first === 'tv' || first === 'shows') return search(c, '', 'tvshows', Number(parts[1]) > 0 ? Number(parts[1]) : 1);

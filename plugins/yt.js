@@ -10,7 +10,6 @@ const API_KEY = process.env.SHAGGY_API_KEY || process.env.SHAGGYTECH_API_KEY || 
 const TTL = 12 * 60 * 1000;
 const MAX_BYTES = 120 * 1024 * 1024;
 const sessions = new Map();
-let sequence = 0;
 
 const clean = (v, max = 180) => String(v ?? '')
   .replace(/[\u0000-\u001f\u007f]/g, ' ')
@@ -65,21 +64,71 @@ function parseResults(payload) {
   return [...new Map(found.map(v => [v.url, v])).values()].slice(0, 10);
 }
 
-function findMediaUrl(payload) {
-  const preferred = /^(download_?url|download|direct_?url|file_?url|media_?url|url|link)$/i;
+// Pick the real media download URL from a ShaggyTech JSON response.
+//
+// BUG (fixed here): the old picker scored every `url` key equally, so the
+// FIRST score-2 candidate won — and the API's `info.thumbnails[]` (five
+// `url` keys, e.g. i.ytimg.com/.../default.jpg) come BEFORE
+// `result.downloadUrl` in the JSON. The bot downloaded the thumbnail JPEG,
+// `downloadMedia` only rejected text/html + json, and `transcodeVideo`
+// turned the single JPEG into a 1-frame ~0.04s "video" (the 0:01 video
+// users saw). The same class of bug hit mp3 when the API answered JSON.
+//
+// The picker now: skips image URLs entirely (image extensions, ytimg
+// hosts, thumbnail/image keys) and scores real media files highest — a
+// media extension (+5) plus a download-ish key (+3) beats a bare `url`.
+function findMediaUrl(payload, kind = 'video') {
+  const downloadKey = /^(download_?url|download|direct_?url|file_?url|media_?url)$/i;
+  const imageKey = /^(thumbnail|thumbnail_?url|image|image_?url|cover|cover_?url|poster|poster_?url|banner|thumb|img)$/i;
+  const imageExt = /\.(?:jpe?g|png|webp|gif|bmp|svg|avif|jfif)(?:$|[?#])/i;
+  const mediaExt = kind === 'audio'
+    ? /\.(?:mp3|m4a|aac|ogg|opus|wav|flac)(?:$|[?#])/i
+    : /\.(?:mp4|webm|mov|mkv|m4v)(?:$|[?#])/i;
   const urls = [];
   walk(payload, item => {
     if (Array.isArray(item)) return;
     for (const [key, value] of Object.entries(item)) {
       if (typeof value !== 'string' || !/^https:\/\//i.test(value) || youtubeUrl(value)) continue;
-      urls.push({ key, value, score: preferred.test(key) ? 2 : 1 });
+      let u;
+      try { u = new URL(value); } catch { continue; }
+      if (u.protocol !== 'https:') continue;
+      if (imageKey.test(key)) continue;
+      if (/ytimg\.com$/i.test(u.hostname)) continue;
+      if (imageExt.test(u.pathname + u.search)) continue;
+      let score = 0;
+      if (mediaExt.test(u.pathname + u.search)) score += 5;
+      if (downloadKey.test(key)) score += 3;
+      else if (/^(url|link)$/i.test(key)) score += 1;
+      urls.push({ key, value: u.toString(), score });
     }
   });
   urls.sort((a, b) => b.score - a.score);
-  for (const item of urls) {
-    try { const u = new URL(item.value); if (u.protocol === 'https:') return u.toString(); } catch {}
-  }
+  for (const item of urls) return item.value;
   return null;
+}
+
+// Magic-byte check: is this buffer really the media kind we asked for?
+// Catches a thumbnail/image (or HTML page) that slipped through as a
+// "download" before FFmpeg turns it into a 1-frame video.
+function isMediaBuffer(buffer, kind) {
+  if (!buffer || buffer.length < 12) return false;
+  if (buffer.toString('ascii', 4, 8) === 'ftyp') return true; // mp4 / m4a / mov
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) return kind === 'video'; // webm / mkv
+  if (kind === 'audio') {
+    if (buffer.toString('ascii', 0, 3) === 'ID3') return true;
+    if (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0) return true; // mp3 frame sync
+    if (buffer.toString('ascii', 0, 4) === 'OggS') return true;
+  }
+  return false;
+}
+
+function isImageBuffer(buffer) {
+  if (!buffer || buffer.length < 4) return false;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return true; // jpeg
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return true; // png
+  if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') return true;
+  if (buffer.toString('ascii', 0, 4) === 'GIF8') return true;
+  return false;
 }
 
 async function api(endpoint, params) {
@@ -110,8 +159,13 @@ async function api(endpoint, params) {
 
 async function downloadMedia(source, kind) {
   const result = await api(kind === 'audio' ? 'mp3' : 'mp4', { url: source });
-  if (result.buffer) return result;
-  const link = findMediaUrl(result.data);
+  if (result.buffer) {
+    // The API answered with raw media bytes: verify they are really media,
+    // not an image the endpoint returned by mistake.
+    if (isImageBuffer(result.buffer) || !isMediaBuffer(result.buffer, kind)) throw new Error('The API returned a file that is not a valid ' + kind + ' file.');
+    return result;
+  }
+  const link = findMediaUrl(result.data, kind);
   if (!link) throw new Error('No media download URL found in the API response.');
   const response = await fetch(link, {
     headers: { accept: kind === 'audio' ? 'audio/*,application/octet-stream,*/*' : 'video/mp4,application/octet-stream,*/*',
@@ -123,6 +177,7 @@ async function downloadMedia(source, kind) {
   if (new URL(response.url || link).protocol !== 'https:') throw new Error('Unsafe media redirect blocked.');
   const type = (response.headers.get('content-type') || '').toLowerCase();
   if (type.includes('text/html') || type.includes('json')) throw new Error('Media host returned a webpage instead of a media file.');
+  if (type.startsWith('image/')) throw new Error('Media host returned an image instead of a ' + kind + ' file.');
   const declared = Number(response.headers.get('content-length') || 0);
   if (declared > MAX_BYTES) throw new Error('Media file exceeds the 120 MB limit.');
   if (!response.body) throw new Error('Empty media response.');
@@ -136,6 +191,10 @@ async function downloadMedia(source, kind) {
   }
   const buffer = Buffer.concat(chunks, total);
   if (buffer.length < 128) throw new Error('Downloaded media file is invalid.');
+  // Never send a thumbnail as a "video": a JPEG fed to FFmpeg becomes a
+  // 1-frame 0.04s clip. Fail loudly instead.
+  if (isImageBuffer(buffer)) throw new Error('The download link returned an image instead of a ' + kind + ' file. Please try another quality.');
+  if (!isMediaBuffer(buffer, kind)) throw new Error('The downloaded file is not a valid ' + kind + ' file.');
   return { buffer, type };
 }
 
@@ -179,6 +238,9 @@ function youtubeThumbnail(url) {
   return 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg';
 }
 async function transcodeVideo(buffer, quality) {
+  // Last line of defence against the 0.01s-video bug: a still image fed to
+  // FFmpeg produces a 1-frame clip. Refuse it here instead of sending it.
+  if (isImageBuffer(buffer) || !isMediaBuffer(buffer, 'video')) throw new Error('Source file is not a valid video file.');
   const mod = await import('ffmpeg-static');
   const ffmpeg = mod.default || mod.path;
   if (!ffmpeg) throw new Error('FFmpeg binary unavailable.');
@@ -205,8 +267,9 @@ async function transcodeVideo(buffer, quality) {
 
 function setSession(ctx, data) {
   const key = getPluginSessionKey(ctx);
-  const s = { ...data, id: ++sequence, at: Date.now(), promptId: null, busy: false };
+  const s = { ...data, flowId: Number.isInteger(data?.flowId) ? data.flowId : ++flowSequence, at: Date.now(), promptId: null, busy: false };
   sessions.set(key, s);
+  rememberMenuFlow(ctx, s);
   for (const [k, v] of sessions) if (Date.now() - v.at > TTL) sessions.delete(k);
   return s;
 }
@@ -215,6 +278,54 @@ function getSession(ctx) {
   const s = sessions.get(key);
   if (!s || Date.now() - s.at > TTL) { sessions.delete(key); return null; }
   return s;
+}
+// SECOND-TAP SAFE (see SECOND-TAP-AUDIT.md): one stable flowId per flow.
+// Stage transitions keep the same flowId — rotating it on every stage was
+// the bug (buttons carry the old id, onMessage silently returned false).
+// Flow snapshots are keyed by flowId (cinesubz.js rememberMenuFlow
+// pattern); button ids are self-describing (tiktok.js style), so a tap on
+// ANY card of a flow resolves its own item — no session is ever deleted
+// after a download, and busy is ALWAYS reset in a finally.
+const menuFlows = new Map(); // chat key -> Map(flowId -> flow snapshot)
+let flowSequence = 0;
+function rememberMenuFlow(ctx, session) {
+  if (!session || !Number.isInteger(session.flowId)) return;
+  const key = getPluginSessionKey(ctx);
+  let flows = menuFlows.get(key);
+  if (!flows) menuFlows.set(key, flows = new Map());
+  flows.set(session.flowId, { ...session, busy: false, at: Date.now() });
+  for (const [id, flow] of flows) if (Date.now() - flow.at > TTL) flows.delete(id);
+  while (flows.size > 30) flows.delete(flows.keys().next().value);
+}
+function getMenuFlow(ctx, flowId) {
+  const flows = menuFlows.get(getPluginSessionKey(ctx));
+  const flow = flows?.get(Number(flowId));
+  if (!flow || Date.now() - flow.at > TTL) { flows?.delete(Number(flowId)); return null; }
+  return flow;
+}
+function updateMenuFlow(ctx, flowId, patch) {
+  const flows = menuFlows.get(getPluginSessionKey(ctx));
+  const flow = flows?.get(Number(flowId));
+  if (flow) flows.set(Number(flowId), { ...flow, ...patch, at: Date.now() });
+}
+function recordPrompt(ctx, flow, sent) {
+  const id = sent?.key?.id;
+  if (!id) return;
+  updateMenuFlow(ctx, flow.flowId, { promptId: id });
+  const current = getSession(ctx);
+  if (current?.flowId === flow.flowId) current.promptId = id;
+}
+// Resolve the item a button refers to. Buttons are self-describing and
+// carry a 1-based result index; idx 0 (or no results) means the flow's own
+// direct-URL item. This makes every card tappable even after the flow
+// moved on — the old card still delivers its own item.
+function itemFor(s, idx) {
+  const r = s.results?.[idx - 1];
+  if (r) return { source: r.url, title: r.title, channel: r.channel, duration: r.duration, views: r.views, ago: r.ago || '', thumbnail: r.thumbnail || youtubeThumbnail(r.url) };
+  if ((idx === 0 || !s.results) && s.source) {
+    return { source: s.source, title: s.title, channel: s.channel, duration: s.duration, views: s.views, ago: s.ago || '', thumbnail: s.thumbnail || youtubeThumbnail(s.source) };
+  }
+  return null;
 }
 const FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 const boldFont = (t) => String(t || '').replace(/[A-Za-z0-9]/g, (c) => {
@@ -225,9 +336,9 @@ const boldFont = (t) => String(t || '').replace(/[A-Za-z0-9]/g, (c) => {
 });
 const metaLine = (v) => [v.channel ? '👤 *' + v.channel + '*' : '', v.duration ? '⏱️ *' + v.duration + '*' : '', v.views ? '👁️ *' + v.views + '*' : ''].filter(Boolean).join('  •  ');
 
-async function sendCard(ctx, s, body, buttons) {
-  const thumbnail = await fetchThumbnail(s.thumbnail || youtubeThumbnail(s.source));
-  const nativeFlow = buttons.map(b => ({ text: b.text, id: 'yt:' + s.id + ':' + b.id }));
+async function sendCard(ctx, flow, item, body, buttons) {
+  const thumbnail = await fetchThumbnail(item?.thumbnail || (item?.source ? youtubeThumbnail(item.source) : ''));
+  const nativeFlow = buttons.map(b => ({ text: b.text, id: 'yt:' + flow.flowId + ':' + b.id }));
   let sent;
   try {
     sent = await ctx.sock.sendMessage(ctx.jid,
@@ -237,14 +348,13 @@ async function sendCard(ctx, s, body, buttons) {
     console.warn('[YT CARD] Card failed; retrying text buttons:', error?.message || error);
     sent = await ctx.sock.sendMessage(ctx.jid, { text: body, footer: FOOTER, nativeFlow }, { quoted: ctx.m });
   }
-  const current = getSession(ctx);
-  if (current?.id === s.id) current.promptId = sent?.key?.id || null;
+  recordPrompt(ctx, flow, sent);
   return sent;
 }
-async function sendList(ctx, s, body, rows, title, button) {
-  const thumbnail = await fetchThumbnail(s.thumbnail || (s.results?.[0] ? (s.results[0].thumbnail || youtubeThumbnail(s.results[0].url)) : ''));
+async function sendList(ctx, flow, item, body, rows, title, button) {
+  const thumbnail = await fetchThumbnail(item?.thumbnail || (item?.source ? youtubeThumbnail(item.source) : ''));
   const nativeFlow = [{ text: button, sections: [{ title, rows: rows.map(row => ({
-    id: 'yt:' + s.id + ':' + row.id, title: clean(row.title, 24), description: clean(row.description || '', 72)
+    id: 'yt:' + flow.flowId + ':' + row.id, title: clean(row.title, 24), description: clean(row.description || '', 72)
   })) }] }];
   let sent;
   try {
@@ -255,14 +365,13 @@ async function sendList(ctx, s, body, rows, title, button) {
     console.warn('[YT LIST] Card failed; retrying text list:', error?.message || error);
     sent = await ctx.sock.sendMessage(ctx.jid, { text: body, footer: FOOTER, nativeFlow }, { quoted: ctx.m });
   }
-  const current = getSession(ctx);
-  if (current?.id === s.id) current.promptId = sent?.key?.id || null;
+  recordPrompt(ctx, flow, sent);
   return sent;
 }
 // Carousel search results. Returns the sent message, or null when the
 // carousel could not be shown (too few thumbnails, or the client/library
 // rejected it) — the caller then falls back to the native list.
-async function sendResultsCarousel(ctx, s, input, results) {
+async function sendResultsCarousel(ctx, flow, input, results) {
   const thumbs = await Promise.all(results.map(v => fetchThumbnail(v.thumbnail || youtubeThumbnail(v.url))));
   const cards = [];
   results.forEach((v, i) => {
@@ -272,7 +381,7 @@ async function sendResultsCarousel(ctx, s, input, results) {
       image,
       caption: '🎬 *' + clean(v.title, 70) + '*\n' + (metaLine(v) || '👤 *YouTube*'),
       buttonText: '▶ Select',
-      buttonId: 'yt:' + s.id + ':result:' + (i + 1)
+      buttonId: 'yt:' + flow.flowId + ':result:' + (i + 1)
     }));
   });
   if (cards.length < 2) return null;
@@ -284,34 +393,22 @@ async function sendResultsCarousel(ctx, s, input, results) {
   ].join('\n');
   const sent = await sendCarousel(ctx.sock, ctx.jid, { body, footer: FOOTER, cards }, ctx.m);
   if (!sent) return null;
-  const current = getSession(ctx);
-  if (current?.id === s.id) current.promptId = sent?.key?.id || null;
+  recordPrompt(ctx, flow, sent);
   return sent;
-}
-function quotedId(message) {
-  let m = message || {};
-  for (let i = 0; i < 8 && m; i++) {
-    const info = m.extendedTextMessage?.contextInfo || m.listResponseMessage?.contextInfo ||
-      m.interactiveResponseMessage?.contextInfo || m.buttonsResponseMessage?.contextInfo || {};
-    if (info.stanzaId) return info.stanzaId;
-    m = m.ephemeralMessage?.message || m.viewOnceMessage?.message ||
-      m.viewOnceMessageV2?.message || m.documentWithCaptionMessage?.message;
-  }
-  return '';
 }
 async function react(ctx, emoji) {
   try { await ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.m.key } }); } catch {}
 }
-function kindCard(ctx, s) {
+function kindCard(ctx, flow, item, idx) {
   const body = [
     '╭━━━〔 🎧 ' + boldFont('YOUTUBE DOWNLOAD') + ' 〕━━━╮', '',
-    '🎬 *' + s.title + '*',
-    metaLine(s) || '🔗 *YouTube*', '',
+    '🎬 *' + item.title + '*',
+    metaLine(item) || '🔗 *YouTube*', '',
     '👇 *Choose what you want:*'
   ].join('\n');
-  return sendCard(ctx, s, body, [
-    { id: 'audio', text: '🎵 Audio' },
-    { id: 'video', text: '🎬 Video' }
+  return sendCard(ctx, flow, item, body, [
+    { id: 'kind:' + idx + ':audio', text: '🎵 Audio' },
+    { id: 'kind:' + idx + ':video', text: '🎬 Video' }
   ]);
 }
 
@@ -319,49 +416,49 @@ function kindCard(ctx, s) {
 // Savendra gave: boxed headers, bold labels, Powered By + Zero MD footer.
 // Three delivery buttons: Voice Note (ptt), Audio (regular audio),
 // Document (MP3 document).
-function songInfoCard(ctx, s) {
+function songInfoCard(ctx, flow, item, idx) {
   const lines = [
     '┌ *🎶 SONG DL 🎶* ┐', '',
     '┌ *SONG INFO* ┐',
-    '🎵 *Title:* ' + s.title
+    '🎵 *Title:* ' + item.title
   ];
-  if (s.duration) lines.push('⏱️ *Time:* ' + s.duration);
-  if (s.views) lines.push('👁️ *Views:* ' + s.views);
-  if (s.ago) lines.push('🌐 *Ago:* ' + s.ago);
-  if (s.channel) lines.push('👤 *Channel:* ' + s.channel);
-  lines.push('🔗 *Url:* ' + s.source, '', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
-  return sendCard(ctx, s, lines.join('\n'), [
-    { id: 'voice', text: '🎙️ Voice Note' },
-    { id: 'audio', text: '🎵 Audio' },
-    { id: 'document', text: '📄 Document' }
+  if (item.duration) lines.push('⏱️ *Time:* ' + item.duration);
+  if (item.views) lines.push('👁️ *Views:* ' + item.views);
+  if (item.ago) lines.push('🌐 *Ago:* ' + item.ago);
+  if (item.channel) lines.push('👤 *Channel:* ' + item.channel);
+  lines.push('🔗 *Url:* ' + item.source, '', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
+  return sendCard(ctx, flow, item, lines.join('\n'), [
+    { id: 'dl:' + idx + ':audio:voice', text: '🎙️ Voice Note' },
+    { id: 'dl:' + idx + ':audio:audio', text: '🎵 Audio' },
+    { id: 'dl:' + idx + ':audio:document', text: '📄 Document' }
   ]);
 }
 // Screenshot-style VIDEO DL card. 'options' opens the quality card;
 // 'menu' replies with the .yt help card (handled in onMessage).
-function videoInfoCard(ctx, s) {
+function videoInfoCard(ctx, flow, item, idx) {
   const lines = [
     '┌ *🎥 VIDEO DL 🎥* ┐', '',
     '┌ *VIDEO INFO* ┐',
-    '🎵 *Title:* ' + s.title
+    '🎵 *Title:* ' + item.title
   ];
-  if (s.duration) lines.push('⏱️ *Time:* ' + s.duration);
-  if (s.views) lines.push('👁️ *Views:* ' + s.views);
-  if (s.ago) lines.push('🌐 *Ago:* ' + s.ago);
-  if (s.channel) lines.push('👤 *Channel:* ' + s.channel);
-  lines.push('🔗 *Url:* ' + s.source, '', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
-  return sendCard(ctx, s, lines.join('\n'), [
-    { id: 'options', text: '📋 Select Options' },
-    { id: 'menu', text: '🏠 Main Menu' }
+  if (item.duration) lines.push('⏱️ *Time:* ' + item.duration);
+  if (item.views) lines.push('👁️ *Views:* ' + item.views);
+  if (item.ago) lines.push('🌐 *Ago:* ' + item.ago);
+  if (item.channel) lines.push('👤 *Channel:* ' + item.channel);
+  lines.push('🔗 *Url:* ' + item.source, '', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
+  return sendCard(ctx, flow, item, lines.join('\n'), [
+    { id: 'dl:' + idx + ':video:options', text: '📋 Select Options' },
+    { id: 'dl:' + idx + ':video:menu', text: '🏠 Main Menu' }
   ]);
 }
-function qualityCard(ctx, s) {
-  return sendCard(ctx, s, [
+function qualityCard(ctx, flow, item, idx) {
+  return sendCard(ctx, flow, item, [
     '╭━━━〔 🎬 ' + boldFont('VIDEO QUALITY') + ' 〕━━━╮', '',
-    '🎬 *' + s.title + '*', metaLine(s), '',
+    '🎬 *' + item.title + '*', metaLine(item), '',
     '👇 *Choose output quality:*'
-  ].filter(Boolean).join('\n'), ['360p', '480p', '720p', '1080p'].map(q => ({ id: 'quality:' + q, text: '🎞️ ' + q })));
+  ].filter(Boolean).join('\n'), ['360p', '480p', '720p', '1080p'].map(q => ({ id: 'quality:' + idx + ':' + q, text: '🎞️ ' + q })));
 }
-function resultsCard(ctx, s, input, results) {
+function resultsCard(ctx, flow, input, results) {
   const lines = results.map((v, i) =>
     '*' + (i + 1) + '.* 🎬 *' + clean(v.title, 70) + '*\n' +
     '     ' + (metaLine(v) || '👤 *YouTube*'));
@@ -375,7 +472,7 @@ function resultsCard(ctx, s, input, results) {
   const rows = results.map((v, i) => ({
     id: 'result:' + (i + 1), title: (i + 1) + '. ' + v.title, description: [v.channel, v.duration].filter(Boolean).join(' • ')
   }));
-  return sendList(ctx, s, body, rows, '🎬 SEARCH RESULTS', '🎬 SELECT VIDEO');
+  return sendList(ctx, flow, results[0], body, rows, '🎬 SEARCH RESULTS', '🎬 SELECT VIDEO');
 }
 const ytHelpText = (ctx) => [
   '╭━━━〔 🎧 ' + boldFont('ZERO MD YOUTUBE') + ' 〕━━━╮', '',
@@ -429,9 +526,9 @@ async function directDownload(ctx, input, kind) {
   try {
     const direct = youtubeUrl(input);
     if (direct) {
-      const s = setSession(ctx, { stage: kind === 'audio' ? 'format' : 'videocard', kind, source: direct,
-        title: kind === 'audio' ? 'YouTube Song' : 'YouTube Video', channel: '', duration: '', views: '', ago: '', thumbnail: youtubeThumbnail(direct) });
-      return kind === 'audio' ? songInfoCard(ctx, s) : videoInfoCard(ctx, s);
+      const item = { source: direct, title: kind === 'audio' ? 'YouTube Song' : 'YouTube Video', channel: '', duration: '', views: '', ago: '', thumbnail: youtubeThumbnail(direct) };
+      const s = setSession(ctx, { ...item, stage: kind === 'audio' ? 'format' : 'videocard', kind });
+      return kind === 'audio' ? songInfoCard(ctx, s, item, 0) : videoInfoCard(ctx, s, item, 0);
     }
     if (/^https?:\/\//i.test(input)) return ctx.reply('❌ Please provide a valid YouTube URL.');
     const results = await searchYouTube(ctx, input);
@@ -460,8 +557,9 @@ const ytPlugin = {
     if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
     const direct = youtubeUrl(input);
     if (direct) {
-      const s = setSession(ctx, { stage: 'kind', source: direct, title: 'YouTube Media', channel: '', duration: '', views: '', ago: '', thumbnail: youtubeThumbnail(direct) });
-      return kindCard(ctx, s);
+      const item = { source: direct, title: 'YouTube Media', channel: '', duration: '', views: '', ago: '', thumbnail: youtubeThumbnail(direct) };
+      const s = setSession(ctx, { ...item, stage: 'kind' });
+      return kindCard(ctx, s, item, 0);
     }
     if (/^https?:\/\//i.test(input)) return ctx.reply('❌ Please provide a valid YouTube URL.');
     try {
@@ -479,70 +577,86 @@ const ytPlugin = {
   },
 
   async onMessage(ctx) {
-    const s = getSession(ctx);
-    if (!s) return false;
     const match = String(ctx.text || '').trim().match(/^yt:(\d+):(.+)$/);
-    if (!match || Number(match[1]) !== s.id) return false;
-    const quoted = quotedId(ctx.m?.message);
-    if (quoted && s.promptId && quoted !== s.promptId) return false;
-    if (s.busy) return true;
+    if (!match) return false;
+    const flowId = Number(match[1]);
+    // Route by flowId through the flow snapshot — a tap on ANY card of a
+    // flow finds its own snapshot, so old menus stay tappable. No promptId
+    // pinning: a tap may quote any prompt of the flow (or none).
+    let s = getMenuFlow(ctx, flowId);
+    if (!s) {
+      const current = getSession(ctx);
+      if (current?.flowId === flowId) s = current;
+    }
+    if (!s) return false;
     const action = match[2];
+    if (s.busy) return true;
     const key = getPluginSessionKey(ctx);
-    sessions.set(key, { ...s, busy: true, at: Date.now() });
+    updateMenuFlow(ctx, flowId, { busy: true });
+    const current = getSession(ctx);
+    if (current?.flowId === flowId) sessions.set(key, { ...current, busy: true, at: Date.now() });
     try {
-      if (s.stage === 'search' && action.startsWith('result:')) {
-        const selected = s.results[Number(action.split(':')[1]) - 1];
-        if (!selected) { await ctx.reply('❌ Invalid search selection.'); sessions.delete(key); return true; }
-        const base = { source: selected.url, title: selected.title, channel: selected.channel,
-          duration: selected.duration, views: selected.views, ago: selected.ago || '',
-          thumbnail: selected.thumbnail || youtubeThumbnail(selected.url) };
-        if (s.presetKind === 'audio') { await songInfoCard(ctx, setSession(ctx, { ...base, stage: 'format', kind: 'audio' })); return true; }
-        if (s.presetKind === 'video') { await videoInfoCard(ctx, setSession(ctx, { ...base, stage: 'videocard', kind: 'video' })); return true; }
-        await kindCard(ctx, setSession(ctx, { ...base, stage: 'kind' }));
+      // Search result — stage-independent: the results live in the flow
+      // snapshot, so tapping result 2 on the same carousel works even after
+      // result 1 was already selected.
+      if (action.startsWith('result:')) {
+        const idx = Number(action.split(':')[1]);
+        const item = itemFor(s, idx);
+        if (!item) { await ctx.reply('❌ Invalid search selection.'); return true; }
+        if (s.presetKind === 'audio') { await songInfoCard(ctx, s, item, idx); return true; }
+        if (s.presetKind === 'video') { await videoInfoCard(ctx, s, item, idx); return true; }
+        await kindCard(ctx, s, item, idx);
         return true;
       }
-      if (s.stage === 'kind' && action === 'audio') {
-        await songInfoCard(ctx, setSession(ctx, { ...s, stage: 'format', kind: 'audio' }));
+      let m = action.match(/^kind:(\d+):(audio|video)$/);
+      if (m) {
+        const idx = Number(m[1]);
+        const item = itemFor(s, idx);
+        if (!item) { await ctx.reply('❌ Invalid selection.'); return true; }
+        if (m[2] === 'audio') await songInfoCard(ctx, s, item, idx);
+        else await videoInfoCard(ctx, s, item, idx);
         return true;
       }
-      if (s.stage === 'kind' && action === 'video') {
-        await videoInfoCard(ctx, setSession(ctx, { ...s, stage: 'videocard', kind: 'video' }));
+      m = action.match(/^dl:(\d+):audio:(voice|audio|document)$/);
+      if (m) {
+        const item = itemFor(s, Number(m[1]));
+        if (!item) { await ctx.reply('❌ Invalid selection.'); return true; }
+        // Session is deliberately NOT deleted after a download, so another
+        // format on the same card stays tappable.
+        await deliver(ctx, { ...item, kind: 'audio' }, 'audio', m[2]);
         return true;
       }
-      if (s.stage === 'videocard' && action === 'options') {
-        await qualityCard(ctx, setSession(ctx, { ...s, stage: 'quality', kind: 'video' }));
+      m = action.match(/^dl:(\d+):video:(options|menu)$/);
+      if (m) {
+        const idx = Number(m[1]);
+        const item = itemFor(s, idx);
+        if (!item) { await ctx.reply('❌ Invalid selection.'); return true; }
+        if (m[2] === 'options') await qualityCard(ctx, s, item, idx);
+        else await ctx.reply(ytHelpText(ctx));
         return true;
       }
-      if (s.stage === 'videocard' && action === 'menu') {
-        await ctx.reply(ytHelpText(ctx));
-        // Help reply keeps the same session: clear busy or later taps stall.
-        sessions.set(key, { ...s, busy: false, at: Date.now() });
-        return true;
-      }
-      if (s.stage === 'quality' && action.startsWith('quality:')) {
-        const quality = action.slice('quality:'.length);
-        if (!['360p', '480p', '720p', '1080p'].includes(quality)) {
-          sessions.set(key, { ...s, busy: false, at: Date.now() });
-          return true;
-        }
-        const next = setSession(ctx, { ...s, stage: 'format', kind: 'video', quality });
-        await sendCard(ctx, next, [
+      m = action.match(/^quality:(\d+):(360p|480p|720p|1080p)$/);
+      if (m) {
+        const idx = Number(m[1]);
+        const quality = m[2];
+        const item = itemFor(s, idx);
+        if (!item) { await ctx.reply('❌ Invalid selection.'); return true; }
+        await sendCard(ctx, s, item, [
           '╭━━━〔 🎬 ' + boldFont('VIDEO DELIVERY') + ' 〕━━━╮', '',
-          '🎬 *' + next.title + '*',
+          '🎬 *' + item.title + '*',
           '🎞️ *Quality:* *' + quality + '*', '',
           '👇 *Choose delivery format:*'
         ].join('\n'), [
-          { id: 'video', text: '▶️ Playable Video' },
-          { id: 'document', text: '📄 Video Document' }
+          { id: 'dl:' + idx + ':video:' + quality + ':video', text: '▶️ Playable Video' },
+          { id: 'dl:' + idx + ':video:' + quality + ':document', text: '📄 Video Document' }
         ]);
         return true;
       }
-      if (s.stage === 'format') {
-        const format = action.split(':')[0];
-        const allowed = s.kind === 'audio' ? ['voice', 'audio', 'document'] : ['video', 'document'];
-        if (!allowed.includes(format)) { await ctx.reply('❌ Invalid format selection.'); sessions.delete(key); return true; }
-        await deliver(ctx, s, s.kind, format);
-        sessions.delete(key);
+      m = action.match(/^dl:(\d+):video:(360p|480p|720p|1080p):(video|document)$/);
+      if (m) {
+        const item = itemFor(s, Number(m[1]));
+        if (!item) { await ctx.reply('❌ Invalid selection.'); return true; }
+        await deliver(ctx, { ...item, kind: 'video', quality: m[2] }, 'video', m[3]);
         return true;
       }
       return false;
@@ -550,8 +664,12 @@ const ytPlugin = {
       console.error('[YT DOWNLOAD]', e?.stack || e);
       await react(ctx, '❌');
       await ctx.reply('❌ *YouTube download failed*\n' + clean(e?.message || 'Unknown error', 220));
-      sessions.delete(key);
       return true;
+    } finally {
+      // Busy is ALWAYS reset — no branch can stall later taps.
+      updateMenuFlow(ctx, flowId, { busy: false });
+      const cur = getSession(ctx);
+      if (cur?.flowId === flowId && cur.busy) sessions.set(key, { ...cur, busy: false, at: Date.now() });
     }
   }
 };
