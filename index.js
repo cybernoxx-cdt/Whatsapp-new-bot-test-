@@ -1728,7 +1728,7 @@ function startServer() {
     if (process.env.DISABLE_SERVER === 'true') return;
     const app = express();
     app.get('/', (req, res) => res.send(`${config.botName} is running ✅`));
-    app.listen(config.port, '0.0.0.0', () => console.log(`🌐 Server running on 127.0.0.1:${config.port}`));
+    app.listen(config.port, '0.0.0.0', () => console.log(`🌐 Server listening on 0.0.0.0:${config.port}`));
 }
 
 // ================= START =================
