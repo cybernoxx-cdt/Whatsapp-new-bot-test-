@@ -24,9 +24,12 @@
 // off (setting saved in MongoDB, default ON — see lib/autovv-settings.js).
 // It goes to BOTH inboxes in parallel (download once, Promise.all sends):
 // every configured owner number AND the bot-connected number's own inbox.
-// Guards: dedup by message id, max 4 concurrent, skip destinations that
-// are the chat the view-once came from, skip owner-sent VO in DMs, forward
-// owner-sent VO in groups, VO text as text, download failures logged only.
+// Guards: dedup by message id, max 4 concurrent, never send a copy back
+// into a NON-owner chat (that would leak the view-once to its sender) —
+// but owner inboxes ARE delivered even when the view-once arrived in the
+// owner's own DM, because that DM is the owner inbox. Skip owner-sent VO
+// in DMs only when fromMe; forward owner-sent VO in groups, VO text as
+// text, download failures logged only.
 //
 // ROOT CAUSE (Dec 2026, fixed here): index.js computed OWNER_INBOX from
 // OWNERS[0], which is config.number — and config.number is BOT_NUMBER, the
@@ -322,19 +325,54 @@ async function resolvePn(sock, jid) {
 
 // Delete-for-me (NOT revoke): Elaina 1.4.7 exposes it as an app-state sync
 // patch — sock.chatModify({ deleteForMe: { timestamp, key, deleteMedia } },
-// jid) (src/Utils/chat-utils.js: deleteMessageForMeAction). It removes the
-// sent message from the BOT's own devices only; the owner keeps their copy.
+// jid) (src/Utils/chat-utils.js: deleteMessageForMeAction, built by
+// chatModificationToAppPatch and sent by appPatch as an
+// `w:sync:app:state` iq). It removes the sent message from the BOT's own
+// devices only; the owner keeps their copy.
 // { delete: key } would be ProtocolMessage REVOKE (delete-for-everyone) —
-// never use it here. Fire-and-forget: callers never await this.
-async function deleteForMe(sock, jid, sent) {
-    if (typeof sock?.chatModify !== 'function') return;
+// never use it here.
+//
+// WHY IT NEVER FIRED BEFORE (Dec 2026, live): deleteForMe is only called
+// for targets flagged isOwner, and the only owner target was silently
+// dropped by the auto-forward source-chat filter whenever the view-once
+// arrived in the owner's own DM (see onViewOnce) — so there was no owner
+// copy to delete. The patch itself was also fire-and-forget with no
+// observable result. Now: the attempt is logged, the patch is sent after
+// a short settle delay (the server needs the sent message to exist in the
+// chat state first) and retried once, and success/failure is always
+// logged with the error text. Fire-and-forget: callers never await this.
+async function deleteForMe(sock, jid, sent, attempt = 1) {
+    if (typeof sock?.chatModify !== 'function') {
+        console.log('[VV] delete-for-me unavailable: sock.chatModify is not a function (jid ' + jid + ')');
+        return false;
+    }
     const key = sent?.key;
-    if (!key?.id) return;
+    if (!key?.id) {
+        console.log('[VV] delete-for-me skipped: sent message has no key id (jid ' + jid + ')');
+        return false;
+    }
     const ts = num(sent?.messageTimestamp) || Math.floor(Date.now() / 1000);
+    // Force fromMe: the patch index keys off it ('1' = own message). Some
+    // send paths return a key without fromMe set, which would make the
+    // patch target a message that is not ours and silently match nothing.
+    const patchKey = { ...key, fromMe: true };
+    if (attempt === 1) await new Promise(r => setTimeout(r, 1200));
     try {
-        await sock.chatModify({ deleteForMe: { timestamp: ts, key, deleteMedia: true } }, jid);
+        await sock.chatModify({ deleteForMe: { timestamp: ts, key: patchKey, deleteMedia: true } }, jid);
+        console.log('[VV] delete-for-me OK:', jid, key.id);
+        return true;
     } catch (error) {
-        console.log('[VV] delete-for-me failed:', error?.message || error);
+        const msg = error?.message || String(error);
+        console.log('[VV] delete-for-me failed (attempt ' + attempt + '):', jid, key.id, msg);
+        if (msg.includes('App state key not present')) {
+            console.log('[VV] delete-for-me cannot work on this session: the session has no app-state sync key (re-pair/re-sync needed).');
+            return false;
+        }
+        if (attempt < 2) {
+            await new Promise(r => setTimeout(r, 5000));
+            return deleteForMe(sock, jid, sent, attempt + 1);
+        }
+        return false;
     }
 }
 
@@ -342,19 +380,22 @@ async function deleteForMe(sock, jid, sent) {
 // slow destination never delays another. Owner copies get delete-for-me
 // fire-and-forget as soon as their own send resolves. `quote` (optional)
 // attaches { quoted } only to the destination it belongs to.
+// Returns per-destination results so callers can log exactly what
+// happened instead of guessing from silence.
 async function deliverToAll(sock, targets, payload, quote) {
-    await Promise.all((targets || []).map(async (target) => {
+    const results = await Promise.all((targets || []).map(async (target) => {
         const jid = target.jid;
         try {
             const opts = quote && normalizeJid(jid) === normalizeJid(quote.jid) ? { quoted: quote.m } : undefined;
             const sent = await sock.sendMessage(jid, payload, opts);
             if (target.isOwner && sent?.key) void deleteForMe(sock, jid, sent).catch(() => {});
-            return true;
+            return { jid, ok: true };
         } catch (error) {
             console.log('[VV] Delivery failed (' + jid + '):', error?.message || error);
-            return false;
+            return { jid, ok: false, error: error?.message || String(error) };
         }
     }));
+    return results;
 }
 
 // Shared recovery used by manual .vv and the emoji trigger: download from
@@ -385,16 +426,27 @@ function markForwarded(id) {
 
 async function onViewOnce(sock, m, ownerInbox, config) {
     if (!m?.message) return;
-    // Auto-forward is default ON; the owner can turn it off with .autovv off.
-    if (!(await isAutoVvEnabled())) return;
     const remoteJid = m.key?.remoteJid || '';
     if (!remoteJid || remoteJid === 'status@broadcast') return;
+    if (!containsViewOnce(m.message)) return;
+    const id = m.key?.id || '';
+    console.log('[VV] received view-once', id, 'from', m.key?.participant || senderJidOf(m, sock) || remoteJid, 'in', remoteJid, m.key?.fromMe ? '(fromMe)' : '');
+    // Auto-forward is default ON; the owner can turn it off with .autovv off.
+    const enabled = await isAutoVvEnabled();
+    if (!enabled) {
+        console.log('[VV] auto-forward skipped: autovv is OFF (use .autovv on to enable)');
+        return;
+    }
     // The owner already has anything they sent themselves in a DM; only
     // forward owner-sent view-once messages when they were sent in a group.
-    if (m.key?.fromMe === true && !remoteJid.endsWith('@g.us')) return;
-    if (!containsViewOnce(m.message)) return;
-    const id = m.key?.id;
-    if (id && forwardedIds.has(id)) return;
+    if (m.key?.fromMe === true && !remoteJid.endsWith('@g.us')) {
+        console.log('[VV] auto-forward skipped: own view-once in DM');
+        return;
+    }
+    if (id && forwardedIds.has(id)) {
+        console.log('[VV] auto-forward skipped: duplicate', id);
+        return;
+    }
     if (activeAutoForwards >= MAX_CONCURRENT_AUTO) {
         console.log('[VV] Auto-forward skipped (busy):', id);
         return;
@@ -403,11 +455,25 @@ async function onViewOnce(sock, m, ownerInbox, config) {
     activeAutoForwards++;
     try {
         // Destinations: every configured owner number + the bot's own inbox
-        // (+ the legacy ownerInbox value, deduped). Never send a copy back
-        // into the chat the view-once came from.
+        // (+ the legacy ownerInbox value, deduped).
         const dests = resolveDestinations(sock, config, ownerInbox);
-        const targets = dests.filter(d => d.jid !== normalizeJid(remoteJid));
-        if (!targets.length) return;
+        console.log('[VV] destinations:', dests.length ? dests.map(d => d.jid + (d.isOwner ? ' (owner)' : ' (bot)')).join(', ') : '(none)');
+        if (!dests.some(d => d.isOwner)) {
+            console.log('[VV] WARNING: no owner destination resolved — check OWNER_NUMBER secret / config.owners; auto-forward can only reach the bot inbox');
+        }
+        // Never send a recovered copy back into a NON-owner chat (it would
+        // leak the view-once back to its sender). Owner inboxes ARE the
+        // destination even when the view-once arrived in the owner's own
+        // DM — that DM is the owner inbox the owner watches. The old
+        // filter dropped the owner copy in exactly that case (the owner
+        // testing by sending a view-once to the bot), so the owner saw
+        // nothing AND no delete-for-me ever fired: both reported failures
+        // had this single cause.
+        const targets = dests.filter(d => d.isOwner || d.jid !== normalizeJid(remoteJid));
+        if (!targets.length) {
+            console.log('[VV] auto-forward skipped: no targets after filter');
+            return;
+        }
         const sender = senderJidOf(m, sock);
         const found = findMedia(m.message);
         // Fast: chat label + LID->PN resolve run concurrently with the
@@ -418,7 +484,10 @@ async function onViewOnce(sock, m, ownerInbox, config) {
             // View-once text (V2Extension wrapping a text message).
             const inner = unwrapMessage(m.message);
             const text = inner.extendedTextMessage?.text || inner.conversation || '';
-            if (!text) return;
+            if (!text) {
+                console.log('[VV] auto-forward skipped: view-once text has no content');
+                return;
+            }
             const [chat, pn] = await Promise.all([chatP, pnP]);
             const textCaption = buildRecoveredCaption({
                 senderName: m.pushName || 'Unknown',
@@ -428,8 +497,8 @@ async function onViewOnce(sock, m, ownerInbox, config) {
                 type: 'Text',
                 originalCaption: '',
             });
-            await deliverToAll(sock, targets, { text: textCaption + '\n\n💬 *Content:*\n' + text }, null);
-            console.log('[VV] Auto-forward sent (text) to', targets.map(t => t.jid).join(', '));
+            const textResults = await deliverToAll(sock, targets, { text: textCaption + '\n\n💬 *Content:*\n' + text }, null);
+            console.log('[VV] Auto-forward sent (text) to', textResults.map(r => r.jid + (r.ok ? '' : ' FAILED')).join(', '));
             return;
         }
         if (!hasUsableMediaKey(found.content) && !found.content?.url && !found.content?.directPath) {
@@ -443,6 +512,7 @@ async function onViewOnce(sock, m, ownerInbox, config) {
             console.log('[VV] Auto-forward download failed:', error?.message || error);
             return;
         }
+        console.log('[VV] Auto-forward downloaded:', downloaded.type, (downloaded.buffer?.length || 0) + ' bytes');
         const [chat, pn] = await Promise.all([chatP, pnP]);
         const fullCaption = buildRecoveredCaption({
             senderName: m.pushName || 'Unknown',
@@ -452,8 +522,8 @@ async function onViewOnce(sock, m, ownerInbox, config) {
             type: typeLabel(downloaded.type),
             originalCaption: downloaded.content.caption || '',
         });
-        await deliverToAll(sock, targets, buildPayload(downloaded, downloaded.buffer, fullCaption), null);
-        console.log('[VV] Auto-forward sent to', targets.map(t => t.jid).join(', '));
+        const results = await deliverToAll(sock, targets, buildPayload(downloaded, downloaded.buffer, fullCaption), null);
+        console.log('[VV] Auto-forward sent to', results.map(r => r.jid + (r.ok ? '' : ' FAILED')).join(', '));
     } finally {
         activeAutoForwards--;
     }
