@@ -1927,7 +1927,7 @@ async function start() {
             // Auto-forward incoming view-once media to the owner inbox.
             const vvPlugin = PLUGIN_MAP.get('vv');
             if (vvPlugin?.onViewOnce) {
-                void vvPlugin.onViewOnce(sock, m, OWNER_INBOX).catch(error => {
+                void vvPlugin.onViewOnce(sock, m, OWNER_INBOX, config).catch(error => {
                     console.log('[VV] auto-forward error:', error?.message || error);
                 });
             }

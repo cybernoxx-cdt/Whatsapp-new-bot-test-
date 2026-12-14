@@ -20,11 +20,30 @@
 // withheld ones are only logged (the owner is never messaged about them).
 //
 // AUTO-FORWARD: every incoming view-once is downloaded and forwarded as
-// normal media to the owner inbox automatically, unless the owner turned it
-// off with .autovv off (setting saved in MongoDB, default ON — see
-// lib/autovv-settings.js). Guards: dedup by message id, max 4 concurrent,
-// skip messages already in the inbox, skip owner-sent VO in DMs, forward
+// normal media automatically, unless the owner turned it off with .autovv
+// off (setting saved in MongoDB, default ON — see lib/autovv-settings.js).
+// It goes to BOTH inboxes in parallel (download once, Promise.all sends):
+// every configured owner number AND the bot-connected number's own inbox.
+// Guards: dedup by message id, max 4 concurrent, skip destinations that
+// are the chat the view-once came from, skip owner-sent VO in DMs, forward
 // owner-sent VO in groups, VO text as text, download failures logged only.
+//
+// ROOT CAUSE (Dec 2026, fixed here): index.js computed OWNER_INBOX from
+// OWNERS[0], which is config.number — and config.number is BOT_NUMBER, the
+// bot account's own number. So auto-forward delivered into the BOT'S
+// SELF-CHAT, not the owner's inbox, and the owner never saw it. Manual .vv
+// still worked because it replies in the same chat. Destinations are now
+// computed here from config.owners (the true owner numbers) plus the
+// connected account's own JID (sock.user.id); the legacy OWNER_INBOX value
+// is kept as an extra candidate and deduped, so no destination is lost
+// under any config.
+//
+// OWNER COPIES: after a copy is sent to an owner number, the bot deletes
+// its OWN sent copy for itself (delete-for-me via sock.chatModify,
+// deleteMessageForMeAction — Elaina 1.4.7, src/Utils/chat-utils.js). The
+// owner keeps their copy. This is NOT revoke ({ delete: key } would be
+// delete-for-everyone) — never used here. Fire-and-forget: it never blocks
+// or delays any send.
 //
 // EMOJI TRIGGER: when the owner replies to a view-once message with exactly
 // one of 🤣 🤨 🙂 😍 😶, the media is recovered and forwarded to the owner
@@ -193,7 +212,7 @@ function formatColomboTime(date) {
         hour: 'numeric', minute: '2-digit', hour12: true,
     }).formatToParts(date);
     const get = (type) => parts.find(p => p.type === type)?.value || '';
-    return `${get('day')} ${get('month')} ${get('year')}, ${get('hour')}:${get('minute')} ${get('dayPeriod').toUpperCase()}`;
+    return `${get('hour')}:${get('minute')} ${get('dayPeriod').toUpperCase()} · ${get('day')} ${get('month')} ${get('year')}`;
 }
 
 function typeLabel(type) {
@@ -211,11 +230,16 @@ function buildRecoveredCaption({ senderName, senderNumber, chat, time, type, ori
     const lines = [
         '┌ *👁️ VIEW-ONCE RECOVERED 👁️* ┐',
         '',
-        `👤 *From:* ${senderName}${senderNumber ? ' (+' + senderNumber + ')' : ''}`,
-        `💬 *Chat:* ${chat}`,
-        `🕒 *Time:* ${formatColomboTime(time)}`,
-        `📝 *Type:* ${type}`,
+        `👤 *From:* \`${senderName || 'Unknown'}\``,
     ];
+    // senderNumber is a resolved real phone number (digits) or '' — a raw
+    // LID is never shown as a +phone number; the line is omitted instead.
+    if (senderNumber) lines.push(`📱 *Number:* \`+${senderNumber}\``);
+    lines.push(
+        `💬 *Chat:* \`${chat}\``,
+        `🕒 *Time:* \`${formatColomboTime(time)}\``,
+        `📝 *Type:* \`${type}\``,
+    );
     if (originalCaption) lines.push('', `📝 *Caption:* ${originalCaption}`);
     lines.push('', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
     return lines.join('\n');
@@ -226,11 +250,111 @@ function messageTime(m, fallback = new Date()) {
     return ts > 0 ? new Date(ts * 1000) : fallback;
 }
 
-function ownerInboxJid(sock, config) {
-    const number = String(config?.number || '').replace(/[^0-9]/g, '');
-    if (number) return number + '@s.whatsapp.net';
-    const self = String(sock?.user?.id || '').replace(/:[0-9]+(?=@)/, '');
-    return self.includes('@') ? self : '';
+function normalizeJid(jid) {
+    return String(jid || '').toLowerCase().replace(/:\d+(?=@)/, '');
+}
+
+// The connected account's own inbox (the bot's self-chat).
+function botSelfJid(sock) {
+    const raw = sock?.user?.id || sock?.user?.jid || '';
+    const n = normalizeJid(raw);
+    return n.includes('@') ? n : '';
+}
+
+// True owner numbers: config.owners is [OWNER_NUMBER] or the hardcoded
+// owner fallback — never config.number (that is BOT_NUMBER). OWNER_NUMBERS
+// env is deliberately NOT read here: multi-session.js fills it with all
+// session (bot) numbers too.
+function ownerJidsFromConfig(config) {
+    const nums = new Set();
+    const push = (v) => { const n = String(v || '').replace(/[^0-9]/g, ''); if (n) nums.add(n); };
+    (config?.owners || []).forEach(push);
+    String(process.env.OWNER_NUMBER || '').split(/[ ,;]+/).forEach(push);
+    return [...nums].map(n => n + '@s.whatsapp.net');
+}
+
+// Every inbox a recovered view-once must reach, deduped:
+// configured owner numbers + the bot's own inbox + the legacy ownerInbox
+// argument (usually the bot's number, sometimes the owner's — dedup sorts
+// it out). Each entry carries isOwner so owner copies can get
+// delete-for-me while the bot's own archive copy stays.
+function resolveDestinations(sock, config, legacyOwnerInbox) {
+    const owners = new Set(ownerJidsFromConfig(config).map(normalizeJid));
+    const bot = botSelfJid(sock);
+    const all = new Map();
+    const add = (jid, isOwner) => {
+        const n = normalizeJid(jid);
+        if (!n || !n.includes('@')) return;
+        if (!all.has(n)) all.set(n, { jid: n, isOwner: !!isOwner });
+        else if (isOwner) all.get(n).isOwner = true;
+    };
+    const legacy = legacyOwnerInbox
+        || (config?.number ? String(config.number).replace(/[^0-9]/g, '') + '@s.whatsapp.net' : '');
+    if (legacy) add(legacy, owners.has(normalizeJid(legacy)));
+    owners.forEach(j => add(j, true));
+    if (bot) add(bot, false);
+    return [...all.values()];
+}
+
+// LID -> phone number, using the same Signal-store lookup index.js uses
+// for owner matching. Returns digits only, or '' when the LID cannot be
+// resolved — callers must then OMIT the number entirely and never print
+// the raw LID as a phone number.
+const PN_CACHE = new Map();
+async function resolvePn(sock, jid) {
+    const raw = String(jid || '');
+    if (!raw) return '';
+    if (!raw.endsWith('@lid')) return jidNumber(raw);
+    if (PN_CACHE.has(raw)) return PN_CACHE.get(raw);
+    let num = '';
+    try {
+        const pn = await sock.signalRepository?.lidMapping?.getPNForLID?.(raw);
+        const pnStr = String(pn || '');
+        // An unresolvable lookup can echo the LID back — never accept that.
+        if (pnStr && !pnStr.endsWith('@lid') && pnStr.split('@')[0] !== raw.split('@')[0]) {
+            num = pnStr.split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+        }
+    } catch {}
+    if (PN_CACHE.size > 5000) PN_CACHE.clear();
+    PN_CACHE.set(raw, num);
+    return num;
+}
+
+// Delete-for-me (NOT revoke): Elaina 1.4.7 exposes it as an app-state sync
+// patch — sock.chatModify({ deleteForMe: { timestamp, key, deleteMedia } },
+// jid) (src/Utils/chat-utils.js: deleteMessageForMeAction). It removes the
+// sent message from the BOT's own devices only; the owner keeps their copy.
+// { delete: key } would be ProtocolMessage REVOKE (delete-for-everyone) —
+// never use it here. Fire-and-forget: callers never await this.
+async function deleteForMe(sock, jid, sent) {
+    if (typeof sock?.chatModify !== 'function') return;
+    const key = sent?.key;
+    if (!key?.id) return;
+    const ts = num(sent?.messageTimestamp) || Math.floor(Date.now() / 1000);
+    try {
+        await sock.chatModify({ deleteForMe: { timestamp: ts, key, deleteMedia: true } }, jid);
+    } catch (error) {
+        console.log('[VV] delete-for-me failed:', error?.message || error);
+    }
+}
+
+// Send one payload to every destination IN PARALLEL (Promise.all) — one
+// slow destination never delays another. Owner copies get delete-for-me
+// fire-and-forget as soon as their own send resolves. `quote` (optional)
+// attaches { quoted } only to the destination it belongs to.
+async function deliverToAll(sock, targets, payload, quote) {
+    await Promise.all((targets || []).map(async (target) => {
+        const jid = target.jid;
+        try {
+            const opts = quote && normalizeJid(jid) === normalizeJid(quote.jid) ? { quoted: quote.m } : undefined;
+            const sent = await sock.sendMessage(jid, payload, opts);
+            if (target.isOwner && sent?.key) void deleteForMe(sock, jid, sent).catch(() => {});
+            return true;
+        } catch (error) {
+            console.log('[VV] Delivery failed (' + jid + '):', error?.message || error);
+            return false;
+        }
+    }));
 }
 
 // Shared recovery used by manual .vv and the emoji trigger: download from
@@ -259,14 +383,12 @@ function markForwarded(id) {
     if (forwardedIds.size > 1000) forwardedIds.delete(forwardedIds.values().next().value);
 }
 
-async function onViewOnce(sock, m, ownerInbox) {
-    if (!m?.message || !ownerInbox) return;
+async function onViewOnce(sock, m, ownerInbox, config) {
+    if (!m?.message) return;
     // Auto-forward is default ON; the owner can turn it off with .autovv off.
     if (!(await isAutoVvEnabled())) return;
     const remoteJid = m.key?.remoteJid || '';
     if (!remoteJid || remoteJid === 'status@broadcast') return;
-    // Never forward into the inbox a message that is already there.
-    if (remoteJid === ownerInbox) return;
     // The owner already has anything they sent themselves in a DM; only
     // forward owner-sent view-once messages when they were sent in a group.
     if (m.key?.fromMe === true && !remoteJid.endsWith('@g.us')) return;
@@ -280,22 +402,34 @@ async function onViewOnce(sock, m, ownerInbox) {
     markForwarded(id);
     activeAutoForwards++;
     try {
+        // Destinations: every configured owner number + the bot's own inbox
+        // (+ the legacy ownerInbox value, deduped). Never send a copy back
+        // into the chat the view-once came from.
+        const dests = resolveDestinations(sock, config, ownerInbox);
+        const targets = dests.filter(d => d.jid !== normalizeJid(remoteJid));
+        if (!targets.length) return;
         const sender = senderJidOf(m, sock);
         const found = findMedia(m.message);
+        // Fast: chat label + LID->PN resolve run concurrently with the
+        // download instead of one after another.
+        const chatP = chatLabel(sock, remoteJid);
+        const pnP = resolvePn(sock, sender);
         if (!found) {
             // View-once text (V2Extension wrapping a text message).
             const inner = unwrapMessage(m.message);
             const text = inner.extendedTextMessage?.text || inner.conversation || '';
             if (!text) return;
+            const [chat, pn] = await Promise.all([chatP, pnP]);
             const textCaption = buildRecoveredCaption({
                 senderName: m.pushName || 'Unknown',
-                senderNumber: jidNumber(sender),
-                chat: await chatLabel(sock, remoteJid),
+                senderNumber: pn,
+                chat,
                 time: messageTime(m),
                 type: 'Text',
                 originalCaption: '',
             });
-            await sock.sendMessage(ownerInbox, { text: textCaption + '\n\n💬 *Content:*\n' + text });
+            await deliverToAll(sock, targets, { text: textCaption + '\n\n💬 *Content:*\n' + text }, null);
+            console.log('[VV] Auto-forward sent (text) to', targets.map(t => t.jid).join(', '));
             return;
         }
         if (!hasUsableMediaKey(found.content) && !found.content?.url && !found.content?.directPath) {
@@ -309,15 +443,17 @@ async function onViewOnce(sock, m, ownerInbox) {
             console.log('[VV] Auto-forward download failed:', error?.message || error);
             return;
         }
+        const [chat, pn] = await Promise.all([chatP, pnP]);
         const fullCaption = buildRecoveredCaption({
             senderName: m.pushName || 'Unknown',
-            senderNumber: jidNumber(sender),
-            chat: await chatLabel(sock, remoteJid),
+            senderNumber: pn,
+            chat,
             time: messageTime(m),
             type: typeLabel(downloaded.type),
             originalCaption: downloaded.content.caption || '',
         });
-        await sock.sendMessage(ownerInbox, buildPayload(downloaded, downloaded.buffer, fullCaption));
+        await deliverToAll(sock, targets, buildPayload(downloaded, downloaded.buffer, fullCaption), null);
+        console.log('[VV] Auto-forward sent to', targets.map(t => t.jid).join(', '));
     } finally {
         activeAutoForwards--;
     }
@@ -347,7 +483,7 @@ export default {
     // Never send the dispatcher's automatic sticker reaction on this path.
     noStickerReaction: true,
 
-    async run({ sock, jid, m, reply, getCachedMessage }) {
+    async run({ sock, jid, m, reply, getCachedMessage, config }) {
         const context = getContext(m.message);
         if (!context?.quotedMessage) return reply('Reply to a view-once (or any media) message and send .vv');
         const stanzaId = context.stanzaId;
@@ -370,17 +506,35 @@ export default {
                 participant: context.participant,
                 maxBytes: MAX_VV_BYTES,
             });
-            const sender = context.participant || cached?.key?.participant || (!String(jid).endsWith('@g.us') ? jid : '');
+            const senderRaw = context.participantAlt || context.participant
+                || cached?.key?.participantAlt || cached?.key?.participant
+                || (!String(jid).endsWith('@g.us') ? jid : '');
+            const [senderNumber, chat] = await Promise.all([
+                resolvePn(sock, senderRaw),
+                chatLabel(sock, jid),
+            ]);
             const caption = buildRecoveredCaption({
                 senderName: cached?.pushName || m.pushName || 'Unknown',
-                senderNumber: jidNumber(sender),
-                chat: await chatLabel(sock, jid),
+                senderNumber,
+                chat,
                 time: messageTime(cached || m),
                 type: typeLabel(found.type),
                 originalCaption: found.content.caption || '',
             });
             // Only the recovered media + caption — no react, no extra message.
-            await sock.sendMessage(jid, buildPayload(found, found.buffer, caption), { quoted: m });
+            // Reply in the invoking chat AND deliver to both inboxes
+            // (deduped when they are the same chat).
+            const dests = resolveDestinations(sock, config);
+            const targets = new Map();
+            const addTarget = (jj, isOwner) => {
+                const n = normalizeJid(jj);
+                if (!n || !n.includes('@')) return;
+                if (!targets.has(n)) targets.set(n, { jid: n, isOwner: !!isOwner });
+                else if (isOwner) targets.get(n).isOwner = true;
+            };
+            addTarget(jid, dests.some(d => d.jid === normalizeJid(jid) && d.isOwner));
+            dests.forEach(d => addTarget(d.jid, d.isOwner));
+            await deliverToAll(sock, [...targets.values()], buildPayload(found, found.buffer, caption), { jid, m });
         } catch (error) {
             await reply('⚠️ ' + (error?.message || 'Media resend failed.'));
         }
@@ -398,8 +552,6 @@ export default {
         const cached = stanzaId ? getCachedMessage?.(stanzaId) : null;
         const quoted = cached?.message || context.quotedMessage;
         if (!isViewOnceSource(quoted) && !isViewOnceSource(context.quotedMessage)) return false;
-        const inbox = ownerInboxJid(sock, config);
-        if (!inbox) return false;
         try {
             const found = await recoverQuoted(sock, {
                 quotedMessage: context.quotedMessage,
@@ -409,16 +561,22 @@ export default {
                 participant: context.participant,
                 maxBytes: MAX_VV_BYTES,
             });
-            const sender = context.participant || cached?.key?.participant || (!String(jid).endsWith('@g.us') ? jid : '');
+            const senderRaw = context.participantAlt || context.participant
+                || cached?.key?.participantAlt || cached?.key?.participant
+                || (!String(jid).endsWith('@g.us') ? jid : '');
+            const [senderNumber, chat] = await Promise.all([
+                resolvePn(sock, senderRaw),
+                chatLabel(sock, jid),
+            ]);
             const caption = buildRecoveredCaption({
                 senderName: cached?.pushName || m.pushName || 'Unknown',
-                senderNumber: jidNumber(sender),
-                chat: await chatLabel(sock, jid),
+                senderNumber,
+                chat,
                 time: messageTime(cached || m),
                 type: typeLabel(found.type),
                 originalCaption: found.content.caption || '',
             });
-            await sock.sendMessage(inbox, buildPayload(found, found.buffer, caption));
+            await deliverToAll(sock, resolveDestinations(sock, config), buildPayload(found, found.buffer, caption), null);
         } catch (error) {
             console.log('[VV] Emoji-trigger recovery failed:', error?.message || error);
         }
@@ -426,8 +584,8 @@ export default {
     },
 
     // Called from index.js messages.upsert for every incoming message.
-    async onViewOnce(sock, m, ownerInbox) {
-        try { await onViewOnce(sock, m, ownerInbox); }
+    async onViewOnce(sock, m, ownerInbox, config) {
+        try { await onViewOnce(sock, m, ownerInbox, config); }
         catch (error) { console.log('[VV] auto-forward error:', error?.message || error); }
     },
 
