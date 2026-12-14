@@ -1969,8 +1969,8 @@ async function start() {
             console.log('BOT_STATE=whatsapp_connected');
             await applyPresence(sock);
             await saveSession();
-            // Send the connection card to this connected WhatsApp account's own inbox.
-            // Never route this notification to configured owner numbers.
+            // Send the connection card to this connected WhatsApp account's own inbox
+            // and to the owner numbers, so the owner actually sees it.
             // Keep the process-level guard so reconnects do not send duplicate cards.
             if (!connectNoticeSent) {
                 const rawSelfJid = sock.user?.id || sock.user?.jid || '';
@@ -1989,16 +1989,50 @@ async function start() {
 ╰━━━━━━━━━━━━━━━━━━━━━━━━╯
 
        ▱ ▰ 𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 ${config.botName} ▰ ▱`;
-                    try {
-                        await sock.sendMessage(selfJid, {
+                    // Send the connection card to this connected WhatsApp account's
+                    // own inbox AND to the owner numbers, so the owner actually
+                    // sees it (the inbox-only card lands in the bot account's
+                    // own chat, which the owner never opens). Destinations are
+                    // deduped when the owner is the bot number itself.
+                    // Keep the process-level guard so reconnects do not send
+                    // duplicate cards.
+                    const sendConnectCard = async (targetJid) => {
+                        const card = {
                             image: { url: CONNECT_IMAGE_URL },
                             caption: connectCaption,
+                            footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
                             nativeFlow: [
                                 { text: '📋 Menu', id: `${prefix}menu` },
                                 { text: '💓 Alive', id: `${prefix}alive` },
                             ],
-                        });
+                        };
+                        try {
+                            await sock.sendMessage(targetJid, card);
+                        } catch (e) {
+                            console.log(`Connect notice (image+buttons) failed for ${targetJid}:`, e.message);
+                            try {
+                                await sock.sendMessage(targetJid, {
+                                    text: connectCaption,
+                                    footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
+                                    nativeFlow: card.nativeFlow,
+                                });
+                            } catch (e2) {
+                                console.log(`Connect notice (text+buttons) failed for ${targetJid}:`, e2.message);
+                                await sock.sendMessage(targetJid, { text: connectCaption });
+                            }
+                        }
+                    };
+                    try {
+                        const targets = [selfJid];
+                        for (const owner of OWNERS || []) {
+                            const digits = String(owner || '').replace(/[^0-9]/g, '');
+                            if (!digits) continue;
+                            const ownerJid = `${digits}@s.whatsapp.net`;
+                            if (!targets.includes(ownerJid)) targets.push(ownerJid);
+                        }
+                        for (const target of targets) await sendConnectCard(target);
                         connectNoticeSent = true;
+                        console.log(`${SESSION_LABEL} ✅ Connect notice sent (${targets.length} destination${targets.length === 1 ? '' : 's'}).`);
                     } catch (e) {
                         console.log('Connect notice delivery failed:', e.message);
                     }
