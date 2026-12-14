@@ -7,14 +7,14 @@ export default {
     ownerOnly: false,
 
     async run({ sock, jid, m, config }) {
+        // No message edit here: run #845 showed an edited reply from a
+        // linked device renders as "Waiting for this message" on the
+        // phone (it cannot apply the edit to the linked device's message
+        // in the self-chat). Two plain messages instead.
         const t = Date.now();
-        const sent = await sock.sendMessage(jid, { text: '🏓 Pinging...' }, { quoted: m });
+        await sock.sendMessage(jid, { text: '🏓 Pinging...' }, { quoted: m });
         const ms = Date.now() - t;
         const result = `🏓 *Pong!*\n⚡ Speed: *${ms} ms*\n\n${config.texts.footer}`;
-        try {
-            await sock.sendMessage(jid, { text: result, edit: sent.key });
-        } catch {
-            await sock.sendMessage(jid, { text: result }, { quoted: m });
-        }
+        await sock.sendMessage(jid, { text: result }, { quoted: m });
     },
 };

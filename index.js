@@ -1511,7 +1511,16 @@ const getCachedMessage = (id) => (id ? MSG_CACHE.get(id) || null : null);
 async function executeCommand(sock, m) {
     const body = extractCommandText(m.message);
     const trimmed = String(body || '').trim();
-    const jid = m.key.remoteJid;
+    // udmodz defaults to LID addressing: a DM/self-chat can arrive with
+    // remoteJid = ...@lid while the phone-number form sits in
+    // remoteJidAlt. Replies must go to the PN form — the phone's own
+    // chat/session is keyed to it, and LID-addressed replies from a
+    // linked device render as "Waiting for this message" or never arrive
+    // in the self-chat (run #845). Groups are unaffected (@g.us, no Alt).
+    const remoteJid = String(m.key.remoteJid || '');
+    const remoteJidAlt = String(m.key.remoteJidAlt || '');
+    const addrNormalized = remoteJid.endsWith('@lid') && remoteJidAlt.endsWith('@s.whatsapp.net');
+    const jid = addrNormalized ? remoteJidAlt : remoteJid;
     if (!jid || jid === 'status@broadcast') return;
 
     // Keep URLs case-sensitive; normalize only the command name.
@@ -1579,7 +1588,7 @@ async function executeCommand(sock, m) {
         || senders.some(number => OWNERS.includes(number));
 
     if (trimmed.startsWith(prefix)) {
-        console.log(`${SESSION_LABEL} 📩 Command received: ${name || '(empty)'} | mode=${BOT_MODE} | owner=${isOwner} | plugin=${!!plugin}`);
+        console.log(`${SESSION_LABEL} 📩 Command received: ${name || '(empty)'} | mode=${BOT_MODE} | owner=${isOwner} | plugin=${!!plugin}${addrNormalized ? ' | addr=lid>pn' : ''}`);
     }
 
     const isGroupChat = jid.endsWith('@g.us');
@@ -1730,7 +1739,9 @@ async function handleCommand(sock, m) {
     } catch (error) {
         const message = String(error?.message || 'Unknown command error').slice(0, 240);
         console.log(`${SESSION_LABEL} ❌ Command handler failed:`, message);
-        const jid = m?.key?.remoteJid;
+        const rawJid = m?.key?.remoteJid;
+        const altJid = m?.key?.remoteJidAlt;
+        const jid = (typeof rawJid === 'string' && rawJid.endsWith('@lid') && typeof altJid === 'string' && altJid.endsWith('@s.whatsapp.net')) ? altJid : rawJid;
         if (jid && jid !== 'status@broadcast') {
             try { await sock.sendMessage(jid, { text: `⚠️ Command failed: ${message}\n\n${texts.footer}` }, { quoted: m }); } catch {}
         }
@@ -1997,29 +2008,34 @@ async function start() {
                     // Keep the process-level guard so reconnects do not send
                     // duplicate cards.
                     const sendConnectCard = async (targetJid) => {
-                        const card = {
-                            image: { url: CONNECT_IMAGE_URL },
-                            caption: connectCaption,
-                            footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
-                            nativeFlow: [
-                                { text: '📋 Menu', id: `${prefix}menu` },
-                                { text: '💓 Alive', id: `${prefix}alive` },
-                            ],
-                        };
+                        // Two messages in the proven CineSubz shapes, NOT one
+                        // image+nativeFlow card: run #845 proved the combined
+                        // card silently never arrives (no error — the
+                        // server/client drops it), while a plain image and a
+                        // text+nativeFlow list are the shapes that land.
+                        const buttons = [
+                            { text: '📋 Menu', id: `${prefix}menu` },
+                            { text: '💓 Alive', id: `${prefix}alive` },
+                        ];
+                        let imageSent = false;
                         try {
-                            await sock.sendMessage(targetJid, card);
+                            await sock.sendMessage(targetJid, {
+                                image: { url: CONNECT_IMAGE_URL },
+                                caption: connectCaption,
+                            });
+                            imageSent = true;
                         } catch (e) {
-                            console.log(`Connect notice (image+buttons) failed for ${targetJid}:`, e.message);
-                            try {
-                                await sock.sendMessage(targetJid, {
-                                    text: connectCaption,
-                                    footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
-                                    nativeFlow: card.nativeFlow,
-                                });
-                            } catch (e2) {
-                                console.log(`Connect notice (text+buttons) failed for ${targetJid}:`, e2.message);
-                                await sock.sendMessage(targetJid, { text: connectCaption });
-                            }
+                            console.log(`Connect notice (image) failed for ${targetJid}:`, e.message);
+                        }
+                        try {
+                            await sock.sendMessage(targetJid, {
+                                text: imageSent ? '👇 Tap a button below.' : connectCaption,
+                                footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
+                                nativeFlow: buttons,
+                            });
+                        } catch (e2) {
+                            console.log(`Connect notice (text+buttons) failed for ${targetJid}:`, e2.message);
+                            await sock.sendMessage(targetJid, { text: connectCaption });
                         }
                     };
                     try {
