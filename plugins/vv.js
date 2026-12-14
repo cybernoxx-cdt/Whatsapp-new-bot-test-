@@ -1,19 +1,39 @@
 // .vv — view-once recovery + automatic view-once forwarding to the owner inbox.
 //
+// This is the .vv2 recovery logic (confirmed working live Dec 2026: replying
+// .vv2 to a view-once photo recovered it) merged into .vv. The old .vv is
+// gone; there is no `vv2` command or alias anymore.
+//
 // HOW VIEW-ONCE WORKS (Dec 2026, verified against Elaina 1.4.7 source):
 // A view-once message arrives wrapped in viewOnceMessage / viewOnceMessageV2 /
 // viewOnceMessageV2Extension (possibly inside ephemeralMessage). The inner
 // media node carries mediaKey + directPath + url, and it can be downloaded
-// with downloadContentFromMessage — BUT ONLY IF the content actually arrived.
-// Since WhatsApp's Nov 2026 change, view-once content is NOT fanned out to
-// web-class linked devices: the socket only gets an empty envelope
-// (key.isViewOnce, no message field) and Elaina ACKs/drops the
-// view_once_unavailable_fanout (src/Socket/messages-recv.js). This bot
-// connects as ['Ubuntu','Chrome'] (web-class), so withheld view-once media
-// can never be recovered by code — the account must be re-paired as an
-// Android device (Browsers.android) for WhatsApp to deliver it. The code
-// below handles everything that DOES arrive, and withheld ones are only
-// logged (the owner is never messaged about them).
+// with downloadMediaMessage (re-upload request when the stored URL expired)
+// — BUT ONLY IF the content actually arrived. Since WhatsApp's Nov 2026
+// change, view-once content is NOT fanned out to web-class linked devices:
+// the socket only gets an empty envelope (key.isViewOnce, no message field)
+// and Elaina ACKs/drops the view_once_unavailable_fanout
+// (src/Socket/messages-recv.js). This bot connects as a web-class device,
+// so withheld view-once media can never be recovered by code — the account
+// must be re-paired as an Android device (Browsers.android) for WhatsApp to
+// deliver it. The code below handles everything that DOES arrive, and
+// withheld ones are only logged (the owner is never messaged about them).
+//
+// AUTO-FORWARD: every incoming view-once is downloaded and forwarded as
+// normal media to the owner inbox automatically, unless the owner turned it
+// off with .autovv off (setting saved in MongoDB, default ON — see
+// lib/autovv-settings.js). Guards: dedup by message id, max 4 concurrent,
+// skip messages already in the inbox, skip owner-sent VO in DMs, forward
+// owner-sent VO in groups, VO text as text, download failures logged only.
+//
+// EMOJI TRIGGER: when the owner replies to a view-once message with exactly
+// one of 🤣 🤨 🙂 😍 😶, the media is recovered and forwarded to the owner
+// inbox with the same caption as auto-forward. Owner-only; everyone else
+// gets no response at all.
+//
+// NO REACTS on this path: the recovery flow never sends an emoji react or a
+// sticker react — only the recovered media + caption. (index.js also skips
+// its automatic sticker reaction for this plugin via noStickerReaction.)
 //
 // Message cache lives in index.js (MSG_CACHE) and is passed in as
 // getCachedMessage — do not keep a second copy here. The cache matters:
@@ -22,21 +42,26 @@
 import { downloadContentFromMessage, downloadMediaMessage } from '@rexxhayanasi/elaina-baileys';
 import pino from 'pino';
 import { unwrapMessage, containsViewOnce } from '../lib/unwrap.js';
+import { isAutoVvEnabled } from '../lib/autovv-settings.js';
 
 const logger = pino({ level: 'silent' });
 
 const MEDIA_TYPES = ['imageMessage', 'videoMessage', 'audioMessage', 'documentMessage', 'stickerMessage'];
-const MAX_VV_BYTES = 150 * 1024 * 1024;
+const MAX_VV_BYTES = 64 * 1024 * 1024;
 const MAX_AUTO_BYTES = 64 * 1024 * 1024;
 const WITHHELD_NOTICE_COOLDOWN_MS = 30 * 60 * 1000;
 const MAX_CONCURRENT_AUTO = 4;
+const EMOJI_TRIGGERS = ['🤣', '🤨', '🙂', '😍', '😶'];
 
 const WITHHELD_HINT = 'WhatsApp stopped sending view-once content to web-class linked devices in Nov 2026, so this bot never received the media (empty media key). To receive view-once media, re-pair the bot as an Android device (Browsers.android) and restart.';
+
+const num = (v) => (v && typeof v === 'object' && typeof v.toNumber === 'function' ? v.toNumber() : Number(v) || 0);
 
 function findMedia(message) {
     const inner = unwrapMessage(message);
     const type = MEDIA_TYPES.find(key => inner?.[key]);
-    return type ? { inner, type, content: inner[type] } : null;
+    if (!type) return null;
+    return { inner, type, kind: type.replace('Message', ''), content: inner[type] };
 }
 
 function hasUsableMediaKey(content) {
@@ -57,6 +82,12 @@ function getContext(message) {
         null;
 }
 
+function isViewOnceSource(message) {
+    if (containsViewOnce(message)) return true;
+    const inner = unwrapMessage(message);
+    return !!inner?.imageMessage?.viewOnce || !!inner?.videoMessage?.viewOnce;
+}
+
 async function streamBuffer(content, kind, maxBytes) {
     const stream = await downloadContentFromMessage(content, kind);
     const chunks = [];
@@ -71,44 +102,51 @@ async function streamBuffer(content, kind, maxBytes) {
     return buffer;
 }
 
-// Download the media of a view-once (or normal) message. Prefers the cached
-// ORIGINAL message — quoted copies have their media key stripped.
-async function downloadQuotedMedia(sock, quotedMessage, cachedMessage, maxBytes, chatJid = '', quotedId = '') {
-    const source = cachedMessage?.message || quotedMessage;
-    const found = findMedia(source) || findMedia(quotedMessage);
-    if (!found) throw new Error('No supported media found in that message.');
-    const kind = found.type.replace('Message', '');
-
-    if (!hasUsableMediaKey(found.content) && !found.content?.url && !found.content?.directPath) {
-        throw new Error('This view-once media has no download key. ' + WITHHELD_HINT);
+// Download the media of a view-once (or normal) message. Tries each source
+// in order — the cached ORIGINAL first (quoted copies have their media key
+// stripped), then the quoted copy. Per source: downloadMediaMessage with a
+// re-upload request, then plain downloadMediaMessage, then the raw content
+// stream. This is the .vv2 chain that recovered the photo live.
+async function downloadFromSources(sock, sources, maxBytes) {
+    const usable = sources.map(s => ({ ...s, media: findMedia(s.content) })).filter(s => s.media);
+    if (!usable.length) throw new Error('No supported media found in that message.');
+    const first = usable[0];
+    if (num(first.media.content.fileLength) > maxBytes) {
+        throw new Error(`Media too big (max ${Math.round(maxBytes / 1024 / 1024)} MB).`);
     }
-
-    try {
-        return { ...found, buffer: await streamBuffer(found.content, kind, maxBytes) };
-    } catch (firstError) {
-        // Retry through Baileys' message-level downloader, which can request
-        // a fresh media URL (re-upload) when the stored directPath expired.
-        const key = cachedMessage?.key || {
-            remoteJid: chatJid || '',
-            id: quotedId || '',
-            fromMe: false,
-        };
-        const target = cachedMessage || { key, message: quotedMessage };
+    let lastError = null;
+    for (const src of usable) {
+        const msg = { key: src.key, message: src.content };
+        let buffer = null;
         try {
-            const buffer = await downloadMediaMessage(target, 'buffer', {}, {
+            buffer = await downloadMediaMessage(msg, 'buffer', {}, {
                 logger,
                 reuploadRequest: message => sock.updateMediaMessage(message),
             });
-            if (!buffer?.length) throw new Error('Downloaded media is empty.');
-            return { ...found, buffer: Buffer.from(buffer) };
-        } catch (retryError) {
-            const reason = retryError?.message || firstError?.message || 'unknown error';
-            if (/empty media key|derive/i.test(reason)) {
-                throw new Error('Media download failed (empty media key). ' + WITHHELD_HINT);
-            }
-            throw new Error(`Media download failed: ${reason}. The original may have expired or already been opened — ask the sender to resend it, then reply with .vv.`);
+        } catch (error) {
+            lastError = error;
         }
+        if (!buffer?.length) {
+            try {
+                buffer = await downloadMediaMessage(msg, 'buffer', {}, { logger });
+            } catch (error) {
+                lastError = error;
+            }
+        }
+        if (!buffer?.length) {
+            try {
+                buffer = await streamBuffer(src.media.content, src.media.kind, maxBytes);
+            } catch (error) {
+                lastError = error;
+            }
+        }
+        if (buffer?.length) return { ...src.media, buffer: Buffer.from(buffer) };
     }
+    const reason = lastError?.message || 'unknown error';
+    if (/empty media key|derive/i.test(reason)) {
+        throw new Error('Media download failed (empty media key). ' + WITHHELD_HINT);
+    }
+    throw new Error(`Media download failed: ${reason}. The original may have expired or already been opened — ask the sender to resend it, then reply with .vv.`);
 }
 
 function buildPayload(found, buffer, caption) {
@@ -140,18 +178,73 @@ function senderJidOf(m, sock) {
     return key.remoteJidAlt || key.remoteJid || '';
 }
 
-async function chatLabel(sock, m) {
-    const remoteJid = m.key?.remoteJid || '';
-    if (!remoteJid.endsWith('@g.us')) return 'Private chat';
+async function chatLabel(sock, remoteJid) {
+    if (!String(remoteJid || '').endsWith('@g.us')) return 'Private Chat';
     try {
         const subject = (await sock.groupMetadata(remoteJid))?.subject;
         if (subject) return 'Group: ' + subject;
     } catch {}
-    return 'Group: ' + remoteJid.split('@')[0];
+    return 'Group: ' + String(remoteJid).split('@')[0];
 }
 
-function formatTime(date = new Date()) {
-    return date.toLocaleString('en-GB', { timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'medium' });
+function formatColomboTime(date) {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Colombo', day: '2-digit', month: 'short', year: 'numeric',
+        hour: 'numeric', minute: '2-digit', hour12: true,
+    }).formatToParts(date);
+    const get = (type) => parts.find(p => p.type === type)?.value || '';
+    return `${get('day')} ${get('month')} ${get('year')}, ${get('hour')}:${get('minute')} ${get('dayPeriod').toUpperCase()}`;
+}
+
+function typeLabel(type) {
+    switch (type) {
+        case 'imageMessage': return 'Photo';
+        case 'videoMessage': return 'Video';
+        case 'audioMessage': return 'Voice Note';
+        case 'documentMessage': return 'Document';
+        case 'stickerMessage': return 'Sticker';
+        default: return 'Media';
+    }
+}
+
+function buildRecoveredCaption({ senderName, senderNumber, chat, time, type, originalCaption }) {
+    const lines = [
+        '┌ *👁️ VIEW-ONCE RECOVERED 👁️* ┐',
+        '',
+        `👤 *From:* ${senderName}${senderNumber ? ' (+' + senderNumber + ')' : ''}`,
+        `💬 *Chat:* ${chat}`,
+        `🕒 *Time:* ${formatColomboTime(time)}`,
+        `📝 *Type:* ${type}`,
+    ];
+    if (originalCaption) lines.push('', `📝 *Caption:* ${originalCaption}`);
+    lines.push('', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
+    return lines.join('\n');
+}
+
+function messageTime(m, fallback = new Date()) {
+    const ts = num(m?.messageTimestamp);
+    return ts > 0 ? new Date(ts * 1000) : fallback;
+}
+
+function ownerInboxJid(sock, config) {
+    const number = String(config?.number || '').replace(/[^0-9]/g, '');
+    if (number) return number + '@s.whatsapp.net';
+    const self = String(sock?.user?.id || '').replace(/:[0-9]+(?=@)/, '');
+    return self.includes('@') ? self : '';
+}
+
+// Shared recovery used by manual .vv and the emoji trigger: download from
+// the cached original first, then the quoted copy, and return the media
+// plus everything the rich caption needs.
+async function recoverQuoted(sock, { quotedMessage, cached, chatJid, stanzaId, participant, maxBytes }) {
+    const sources = [];
+    if (cached?.message) sources.push({ key: cached.key, content: unwrapMessage(cached.message) });
+    sources.push({
+        key: { remoteJid: chatJid, id: stanzaId || '', participant: participant || '', fromMe: false },
+        content: unwrapMessage(quotedMessage),
+    });
+    const found = await downloadFromSources(sock, sources, maxBytes);
+    return found;
 }
 
 // ---- automatic view-once forwarding -------------------------------------
@@ -168,6 +261,8 @@ function markForwarded(id) {
 
 async function onViewOnce(sock, m, ownerInbox) {
     if (!m?.message || !ownerInbox) return;
+    // Auto-forward is default ON; the owner can turn it off with .autovv off.
+    if (!(await isAutoVvEnabled())) return;
     const remoteJid = m.key?.remoteJid || '';
     if (!remoteJid || remoteJid === 'status@broadcast') return;
     // Never forward into the inbox a message that is already there.
@@ -185,20 +280,22 @@ async function onViewOnce(sock, m, ownerInbox) {
     markForwarded(id);
     activeAutoForwards++;
     try {
-        const found = findMedia(m.message);
         const sender = senderJidOf(m, sock);
-        const senderNumber = jidNumber(sender);
-        const header = '👁️ *VIEW-ONCE RECEIVED*\n\n' +
-            '👤 *Sender:* ' + (m.pushName || 'Unknown') + (senderNumber ? ' (+' + senderNumber + ')' : '') + '\n' +
-            '💬 *Chat:* ' + (await chatLabel(sock, m)) + '\n' +
-            '🕒 *Received:* ' + formatTime() + '\n' +
-            '✦ Zero MD';
+        const found = findMedia(m.message);
         if (!found) {
             // View-once text (V2Extension wrapping a text message).
             const inner = unwrapMessage(m.message);
             const text = inner.extendedTextMessage?.text || inner.conversation || '';
             if (!text) return;
-            await sock.sendMessage(ownerInbox, { text: header + '\n\n💬 *Content:*\n' + text });
+            const textCaption = buildRecoveredCaption({
+                senderName: m.pushName || 'Unknown',
+                senderNumber: jidNumber(sender),
+                chat: await chatLabel(sock, remoteJid),
+                time: messageTime(m),
+                type: 'Text',
+                originalCaption: '',
+            });
+            await sock.sendMessage(ownerInbox, { text: textCaption + '\n\n💬 *Content:*\n' + text });
             return;
         }
         if (!hasUsableMediaKey(found.content) && !found.content?.url && !found.content?.directPath) {
@@ -207,13 +304,20 @@ async function onViewOnce(sock, m, ownerInbox) {
         }
         let downloaded;
         try {
-            downloaded = await downloadQuotedMedia(sock, m.message, m, MAX_AUTO_BYTES, remoteJid, id);
+            downloaded = await downloadFromSources(sock, [{ key: m.key, content: unwrapMessage(m.message) }], MAX_AUTO_BYTES);
         } catch (error) {
             console.log('[VV] Auto-forward download failed:', error?.message || error);
             return;
         }
-        const caption = header + (downloaded.content.caption ? '\n\n📝 *Caption:* ' + downloaded.content.caption : '');
-        await sock.sendMessage(ownerInbox, buildPayload(downloaded, downloaded.buffer, caption));
+        const fullCaption = buildRecoveredCaption({
+            senderName: m.pushName || 'Unknown',
+            senderNumber: jidNumber(sender),
+            chat: await chatLabel(sock, remoteJid),
+            time: messageTime(m),
+            type: typeLabel(downloaded.type),
+            originalCaption: downloaded.content.caption || '',
+        });
+        await sock.sendMessage(ownerInbox, buildPayload(downloaded, downloaded.buffer, fullCaption));
     } finally {
         activeAutoForwards--;
     }
@@ -238,7 +342,10 @@ export default {
     name: 'vv',
     aliases: ['viewonce', 'vo', 'retrieve'],
     desc: 'Recover a replied-to view-once message as normal media (auto-forwards incoming view-once to the owner inbox)',
+    category: 'tools',
     ownerOnly: true,
+    // Never send the dispatcher's automatic sticker reaction on this path.
+    noStickerReaction: true,
 
     async run({ sock, jid, m, reply, getCachedMessage }) {
         const context = getContext(m.message);
@@ -255,13 +362,67 @@ export default {
         }
 
         try {
-            const found = await downloadQuotedMedia(sock, quoted, cached, MAX_VV_BYTES, jid, stanzaId);
-            const caption = found.content.caption || undefined;
+            const found = await recoverQuoted(sock, {
+                quotedMessage: context.quotedMessage,
+                cached,
+                chatJid: jid,
+                stanzaId,
+                participant: context.participant,
+                maxBytes: MAX_VV_BYTES,
+            });
+            const sender = context.participant || cached?.key?.participant || (!String(jid).endsWith('@g.us') ? jid : '');
+            const caption = buildRecoveredCaption({
+                senderName: cached?.pushName || m.pushName || 'Unknown',
+                senderNumber: jidNumber(sender),
+                chat: await chatLabel(sock, jid),
+                time: messageTime(cached || m),
+                type: typeLabel(found.type),
+                originalCaption: found.content.caption || '',
+            });
+            // Only the recovered media + caption — no react, no extra message.
             await sock.sendMessage(jid, buildPayload(found, found.buffer, caption), { quoted: m });
-            await reply('✅ View-once media recovered as normal media.');
         } catch (error) {
             await reply('⚠️ ' + (error?.message || 'Media resend failed.'));
         }
+    },
+
+    // Emoji-reply trigger: the owner replies to a view-once message with
+    // exactly one of 🤣 🤨 🙂 😍 😶 and the media is recovered to the owner
+    // inbox. Called from the plain-text reply router in index.js.
+    async onMessage({ sock, m, jid, config, text, isOwner, getCachedMessage }) {
+        if (!isOwner) return false;
+        if (!EMOJI_TRIGGERS.includes(String(text || '').trim())) return false;
+        const context = getContext(m.message);
+        if (!context?.quotedMessage) return false;
+        const stanzaId = context.stanzaId;
+        const cached = stanzaId ? getCachedMessage?.(stanzaId) : null;
+        const quoted = cached?.message || context.quotedMessage;
+        if (!isViewOnceSource(quoted) && !isViewOnceSource(context.quotedMessage)) return false;
+        const inbox = ownerInboxJid(sock, config);
+        if (!inbox) return false;
+        try {
+            const found = await recoverQuoted(sock, {
+                quotedMessage: context.quotedMessage,
+                cached,
+                chatJid: jid,
+                stanzaId,
+                participant: context.participant,
+                maxBytes: MAX_VV_BYTES,
+            });
+            const sender = context.participant || cached?.key?.participant || (!String(jid).endsWith('@g.us') ? jid : '');
+            const caption = buildRecoveredCaption({
+                senderName: cached?.pushName || m.pushName || 'Unknown',
+                senderNumber: jidNumber(sender),
+                chat: await chatLabel(sock, jid),
+                time: messageTime(cached || m),
+                type: typeLabel(found.type),
+                originalCaption: found.content.caption || '',
+            });
+            await sock.sendMessage(inbox, buildPayload(found, found.buffer, caption));
+        } catch (error) {
+            console.log('[VV] Emoji-trigger recovery failed:', error?.message || error);
+        }
+        return true;
     },
 
     // Called from index.js messages.upsert for every incoming message.

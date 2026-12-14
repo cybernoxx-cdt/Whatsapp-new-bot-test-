@@ -1592,7 +1592,8 @@ async function executeCommand(sock, m) {
                 if (handled) {
                     // Reactions are cosmetic: never hold up the next command
                     // while downloading/resizing/uploading an animated sticker.
-                    void sendStickerReaction(sock, jid, m.key, activePlugin.name);
+                    // Plugins that opt out (e.g. .vv) never get one.
+                    if (!activePlugin.noStickerReaction) void sendStickerReaction(sock, jid, m.key, activePlugin.name);
                     return;
                 }
             } catch (error) {
@@ -1668,7 +1669,8 @@ async function executeCommand(sock, m) {
         } finally {
             // Expensive sticker download/Sharp work starts only after the command
             // handler has completed, so it cannot delay the user's command reply.
-            setTimeout(() => { void sendStickerReaction(sock, jid, m.key, name); }, 1200).unref?.();
+            // Plugins that opt out (e.g. .vv) never get a sticker reaction.
+            if (!plugin?.noStickerReaction) setTimeout(() => { void sendStickerReaction(sock, jid, m.key, name); }, 1200).unref?.();
         }
         return;
     }
@@ -1991,6 +1993,10 @@ async function start() {
                         await sock.sendMessage(selfJid, {
                             image: { url: CONNECT_IMAGE_URL },
                             caption: connectCaption,
+                            nativeFlow: [
+                                { text: '📋 Menu', id: `${prefix}menu` },
+                                { text: '💓 Alive', id: `${prefix}alive` },
+                            ],
                         });
                         connectNoticeSent = true;
                     } catch (e) {
