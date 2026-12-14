@@ -6,6 +6,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import * as B from '@udmodz0/baileys';
+import { proto } from '@udmodz0/baileys';
+import { patchAudioStickerProto } from '../lib/audio-sticker-proto.js';
 
 const exec = promisify(execFile);
 const get = n => B[n] ?? B.default?.[n] ?? B.default?.default?.[n];
@@ -209,6 +211,7 @@ async function makeAudio(sock, buffer, ext, seconds, maxDuration = MAX_AUDIO_SEC
     return audio;
 }
 async function sendAudioSticker(sock,jid,sticker,animated,audio) {
+    patchAudioStickerProto(proto);
     const prepared = await prepareWAMessageMedia(
         { sticker, isAnimated: Boolean(animated) },
         { upload: sock.waUploadToServer }
@@ -217,11 +220,12 @@ async function sendAudioSticker(sock,jid,sticker,animated,audio) {
     prepared.stickerMessage.isAnimated = Boolean(animated);
     prepared.stickerMessage.audioMessage = audio;
 
-    // udmodz's WAProto natively encodes both sound-sticker layers:
-    // StickerMessage.audioMessage (field 26) inside the top-level
-    // audioStickerMessage FutureProofMessage wrapper (field 134).
-    // No proto monkey-patching (the old @dnuzi workaround) is needed.
+    // Sound stickers use BOTH layers: StickerMessage.audioMessage (field 26,
+    // native in udmodz's WAProto) inside the top-level audioStickerMessage
+    // FutureProofMessage wrapper (field 134, NOT in udmodz's proto — restored
+    // by lib/audio-sticker-proto.js, the old dnuz-era workaround).
     await sock.relayMessage(jid, {
+        __proto__: prepared,
         audioStickerMessage: { message: prepared },
         messageContextInfo: { messageSecret: randomBytes(32) }
     }, {});
