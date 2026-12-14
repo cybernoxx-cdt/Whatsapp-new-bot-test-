@@ -125,8 +125,52 @@ export default {
             await report('E', false, 'no separate LID JID known, skipped');
         }
 
+        // F — Classic single-select list (listMessage, NOT interactiveMessage).
+        // The fork's generateWAMessageContent builds it from a top-level
+        // `sections` prop (messages.ts ~1358). One message, every category
+        // as a row; taps arrive as listResponseMessage, which the dispatcher
+        // already routes (index.js:1448). This is the shape being wired into
+        // the self-chat menu — confirm it renders here first.
+        try {
+            await sock.sendMessage(jid, {
+                text: 'TEST F — Classic list (listMessage, does it render?)',
+                title: '✨ Zero MD – Command Center',
+                footer: FOOTER,
+                buttonText: '📋 Select a category',
+                sections: [
+                    {
+                        title: 'COMMAND CATEGORIES',
+                        rows: [
+                            { title: '📚 All Commands', rowId: '.menu all', description: 'Show every command' },
+                            { title: '📞 Call Control', rowId: '.menu call', description: 'Call commands' },
+                            { title: '🤖 AI & Chat', rowId: '.menu ai', description: 'AI commands' },
+                            { title: '🎬 Movies & Downloads', rowId: '.menu download', description: 'Download commands' },
+                            { title: '🎭 Fun & Stickers', rowId: '.menu fun', description: 'Fun commands' },
+                            { title: '📌 General', rowId: '.menu general', description: 'General commands' },
+                            { title: '👥 Group Management', rowId: '.menu group', description: 'Group commands' },
+                            { title: '🎧 Media & Audio', rowId: '.menu media', description: 'Media commands' },
+                            { title: '👑 Owner Controls', rowId: '.menu owner', description: 'Owner commands' },
+                            { title: '🔎 Search', rowId: '.menu search', description: 'Search commands' },
+                            { title: '🛠️ Tools', rowId: '.menu tools', description: 'Tool commands' },
+                        ],
+                    },
+                    {
+                        title: 'QUICK ACTIONS',
+                        rows: [
+                            { title: '🟢 Alive', rowId: '.alive', description: 'Show the bot alive card' },
+                            { title: '🏓 Ping', rowId: '.ping', description: 'Check the bot speed' },
+                        ],
+                    },
+                ],
+            }, { quoted: m });
+            await report('F', true);
+        } catch (error) {
+            await report('F', false, String(error?.message || error).slice(0, 120));
+        }
+        await sleep(900);
+
         await sock.sendMessage(jid, {
-            text: '✅ Button test done.\n\n' + results.join('\n') + '\n\nScreenshot which of A–E rendered (buttons visible/tappable) and which never arrived, and tell Muse the letters — the shape that renders gets wired into the menu.',
+            text: '✅ Button test done.\n\n' + results.join('\n') + '\n\nScreenshot which of A–F rendered (buttons visible/tappable) and which never arrived, and tell Muse the letters — the shape that renders gets wired into the menu.',
         }, { quoted: m });
     },
 };
