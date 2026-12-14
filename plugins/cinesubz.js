@@ -117,8 +117,9 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   });
   const nativeFlow = sections.length ? [{ text: options.buttonText || 'Select Title', sections }] : rows.length ? [{ text: options.buttonText || 'Select Title', sections: [{ title: options.sectionTitle || 'Available Options', rows }] }] : [];
 
-  // Send the search artwork separately so a poster-host failure cannot remove
-  // the native selector. The poster is downloaded to a Buffer before sending.
+  // Download the poster once. It is reused by the combined send and, if
+  // that fails, by the old two-message fallback below.
+  let posterBuffer = null, posterMime = 'image/jpeg';
   if (options.image) {
     try {
       const imageUrl = new URL(options.image);
@@ -130,20 +131,52 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
       if (!response.ok) throw new Error('Poster HTTP ' + response.status);
       const contentType = response.headers.get('content-type') || '';
       if (!contentType.toLowerCase().startsWith('image/')) throw new Error('Poster response was not an image');
-      const image = Buffer.from(await response.arrayBuffer());
-      if (!image.length || image.length > 8 * 1024 * 1024) throw new Error('Poster is empty or exceeds 8 MB');
-      await c.sock.sendMessage(c.jid, {
-        image,
-        mimetype: contentType.split(';')[0] || 'image/jpeg',
-        caption: text
-      }, { quoted: c.m });
+      posterBuffer = Buffer.from(await response.arrayBuffer());
+      posterMime = contentType.split(';')[0] || 'image/jpeg';
+      if (!posterBuffer.length || posterBuffer.length > 8 * 1024 * 1024) throw new Error('Poster is empty or exceeds 8 MB');
     } catch (error) {
       console.warn('[CINESUBZ POSTER] Poster unavailable; native selector will still be sent:', clean(error.message, 140));
+      posterBuffer = null;
     }
   }
 
   let sent;
-  if (nativeFlow.length) {
+  // Combined single message: poster as the interactive header, `text` as the
+  // caption body, selector as nativeFlow. Installed Elaina 1.4.7
+  // (src/Utils/messages.js, generateWAMessageContent): the nativeFlow branch
+  // builds the header from the prepared image ONLY when the payload has
+  // `caption` and NO `text` — a `text` field would drop the header. The
+  // movie-quality stage (sendInfoCard) already uses this exact shape.
+  if (nativeFlow.length && posterBuffer) {
+    try {
+      sent = await c.sock.sendMessage(c.jid, {
+        image: posterBuffer,
+        mimetype: posterMime,
+        caption: text,
+        footer: '✦ Zero MD',
+        nativeFlow
+      }, { quoted: c.m });
+    } catch (combinedError) {
+      console.warn('[CINESUBZ MENU] Combined poster+selector failed; falling back to two messages:', clean(combinedError.message, 140));
+      sent = null;
+    }
+  }
+
+  // Fallback (unchanged old behaviour): poster as its own image message,
+  // then the selector message.
+  if (!sent && posterBuffer) {
+    try {
+      await c.sock.sendMessage(c.jid, {
+        image: posterBuffer,
+        mimetype: posterMime,
+        caption: text
+      }, { quoted: c.m });
+    } catch (error) {
+      console.warn('[CINESUBZ POSTER] Poster send failed; native selector will still be sent:', clean(error.message, 140));
+    }
+  }
+
+  if (!sent && nativeFlow.length) {
     try {
       sent = await c.sock.sendMessage(c.jid, {
         text: options.image ? '👇 Select a title from the menu below.' : text,
@@ -359,7 +392,31 @@ async function pagePoster(pageUrl) {
   } catch {}
   return '';
 }
-function detailText(data, item, kind) {
+// Scraped CineSubz descriptions often carry download-promo sentences
+// ("Download in 720p quality", "Join our Telegram channel"). The old
+// noisyOverview regex dropped the WHOLE description when it contained the
+// bare words season/episode/quality — which real descriptions almost always
+// do — so the poster card lost its description entirely (f9af369 regressed
+// this; before it, every description was shown). Instead, drop only the
+// promo sentences and keep the real description.
+function cleanOverview(text) {
+  if (!text) return '';
+  const promo = /download|telegram|watch\s+online|online\s+watch|cinesubz|join\s+(?:our\s+)?channel|\b\d{3,4}p\b/i;
+  const sentences = String(text).split(/(?<=[.!?])\s+|\n+/).map(s => s.trim()).filter(Boolean);
+  const kept = sentences.filter(s => !promo.test(s));
+  let out = kept.join(' ').trim();
+  if (!out) {
+    // Single-sentence description carrying one promo word: strip the promo
+    // clause instead of losing the whole description.
+    out = String(text).replace(/[^.!?,;]*\b(?:download|telegram)\b[^.!?,;]*/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (!out || promo.test(out)) return '';
+  }
+  // Guard against punctuation-only residue (e.g. a lone '.' left after
+  // stripping a single promo sentence).
+  if (!/[A-Za-z0-9]/.test(out)) return '';
+  return out;
+}
+function detailText(data, item, kind, withFooter = true) {
   const sources = [data, data?.details, data?.movie, data?.tvshow, data?.series, item];
   const title = clean(firstValue(sources, ['title', 'name', 'original_title']) || item?.title || (kind === 'tv' ? 'TV Series' : 'Movie'), 160);
   const year = firstValue(sources, ['year', 'release_year', 'releaseDate', 'release_date', 'first_air_date']);
@@ -377,14 +434,13 @@ function detailText(data, item, kind) {
   if (runtime) lines.push('⏱️ *Runtime:* ' + clean(runtime, 50));
   if (status) lines.push('📌 *Status:* ' + clean(status, 50));
   if (seasons || (kind === 'tv' && Array.isArray(data?.seasons))) lines.push('📚 *Seasons:* ' + clean(seasons || data.seasons.length, 20));
-  const overviewText = clean(description, 900);
-  const noisyOverview = /online\s*watch|direct\s*download|telegram\s*download|\\?\s*(?:quality|season|episode)/i.test(overviewText);
-  if (overviewText && !noisyOverview) lines.push('', '📝 *Overview:*', overviewText.slice(0, 650));
+  const overview = cleanOverview(clean(description, 900));
+  if (overview) lines.push('', '📝 *Overview:*', overview.slice(0, 650));
   const language = firstValue(sources, ['language', 'audio_language', 'subtitle_language']);
   const network = firstValue(sources, ['network', 'channel']);
   if (language) lines.push('🌐 *Language:* ' + clean(language, 60));
   if (network && kind === 'tv') lines.push('📡 *Network:* ' + clean(network, 60));
-  lines.push('', '*✦ Zero MD*');
+  if (withFooter) lines.push('', '*✦ Zero MD*');
   return lines.join('\n');
 }
 async function sendInfoCard(c, data, item, kind, extra = '', buttonLabels = []) {
@@ -422,9 +478,16 @@ async function openTv(c, item) {
   const data = tvResult.value || {}, info = infoResult.status === 'fulfilled' ? infoResult.value || {} : {};
   const merged = { ...info, ...data, title: data.title || info.title || item.title }, menu = makeTvMenu(merged);
   if (!menu.choices.length) { await sendInfoCard(c, merged, item, 'tv'); return say(c, '*❌ No valid seasons or episodes found.*'); }
-  setSession(c, { mode: 'tv_seasons', seasons: menu.seasons, title: merged.title, page: 0 });
-  await sendInfoCard(c, merged, item, 'tv');
-  if (menu.seasons.length === 1) return showEpisodePage(c, merged.title, menu.seasons, 0, 0);
+  // Poster + details are resolved once here (same resolution sendInfoCard
+  // uses) and carried in the session, so the season page can send them
+  // together with the selector in ONE message instead of two.
+  const posterUrl = imageFrom([merged, info, item]) || await pagePoster(item?.url);
+  const detailsText = detailText(merged, item, 'tv', false);
+  setSession(c, { mode: 'tv_seasons', seasons: menu.seasons, title: merged.title, page: 0, posterUrl, detailsText });
+  if (menu.seasons.length === 1) {
+    await sendInfoCard(c, merged, item, 'tv');
+    return showEpisodePage(c, merged.title, menu.seasons, 0, 0);
+  }
   return showSeasonPage(c, merged.title, menu.seasons, 0);
 }
 async function showSeasonPage(c, title, seasons, page = 0) {
@@ -432,11 +495,18 @@ async function showSeasonPage(c, title, seasons, page = 0) {
   const visible = seasons.slice(start, start + pageSize);
   const choices = visible.map((season, index) => ({ type: 'season', seasonIndex: start + index }));
   if (start + pageSize < seasons.length) choices.push({ type: 'next', page: page + 1 });
-  setSession(c, { mode: 'tv_seasons', title, seasons, choices, page });
+  // Carry the poster + details forward so pagination ('More Seasons')
+  // keeps sending the combined single message.
+  const previous = getSession(c);
+  setSession(c, { mode: 'tv_seasons', title, seasons, choices, page, posterUrl: previous?.posterUrl || '', detailsText: previous?.detailsText || '' });
   const labels = choices.map(choice => choice.type === 'next'
     ? '➡️ More Seasons'
     : `📺 Season ${seasons[choice.seasonIndex].season_no} — ${seasons[choice.seasonIndex].episodes.length} Episodes`);
-  return promptWithButtons(c, '*📺 ' + bold(title) + '*\n\nChoose a season.', labels, [], { buttonText: 'Select Season', sectionTitle: 'Available Seasons' });
+  const detailsText = previous?.detailsText || '';
+  const caption = detailsText
+    ? detailsText + '\n\n📺 *Choose a season.*'
+    : '*📺 ' + bold(title) + '*\n\nChoose a season.';
+  return promptWithButtons(c, caption, labels, [], { image: previous?.posterUrl || undefined, buttonText: 'Select Season', sectionTitle: 'Available Seasons' });
 }
 async function showEpisodePage(c, title, seasons, seasonIndex, page = 0) {
   const season = seasons[seasonIndex];

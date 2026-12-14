@@ -315,37 +315,40 @@ function kindCard(ctx, s) {
   ]);
 }
 
-// Screenshot-style SONG DL card (Zero MD branding). Buttons map to the existing
-// stage-'format' actions: voice = voice note, document = MP3 document.
+// Screenshot-style SONG DL card (Zero MD branding), exactly the layout
+// Savendra gave: boxed headers, bold labels, Powered By + Zero MD footer.
+// Three delivery buttons: Voice Note (ptt), Audio (regular audio),
+// Document (MP3 document).
 function songInfoCard(ctx, s) {
   const lines = [
-    '┌ 🎶 SONG DL 🎶 ┐', '',
-    '┌ SONG INFO ┐',
-    '🎵 Title: ' + s.title
+    '┌ *🎶 SONG DL 🎶* ┐', '',
+    '┌ *SONG INFO* ┐',
+    '🎵 *Title:* ' + s.title
   ];
-  if (s.duration) lines.push('⏱️ Time: ' + s.duration);
-  if (s.views) lines.push('👁️ Views: ' + s.views);
-  if (s.ago) lines.push('🌐 Ago: ' + s.ago);
-  if (s.channel) lines.push('👤 Channel: ' + s.channel);
-  lines.push('🔗 Url: ' + s.source, '', '© Powered By Zero MD');
+  if (s.duration) lines.push('⏱️ *Time:* ' + s.duration);
+  if (s.views) lines.push('👁️ *Views:* ' + s.views);
+  if (s.ago) lines.push('🌐 *Ago:* ' + s.ago);
+  if (s.channel) lines.push('👤 *Channel:* ' + s.channel);
+  lines.push('🔗 *Url:* ' + s.source, '', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
   return sendCard(ctx, s, lines.join('\n'), [
-    { id: 'voice', text: '🎙️ Audio File' },
-    { id: 'document', text: '📄 Document File' }
+    { id: 'voice', text: '🎙️ Voice Note' },
+    { id: 'audio', text: '🎵 Audio' },
+    { id: 'document', text: '📄 Document' }
   ]);
 }
 // Screenshot-style VIDEO DL card. 'options' opens the quality card;
 // 'menu' replies with the .yt help card (handled in onMessage).
 function videoInfoCard(ctx, s) {
   const lines = [
-    '┌ 🎥 VIDEO DL 🎥 ┐', '',
-    '┌ VIDEO INFO ┐',
-    '🎵 Title: ' + s.title
+    '┌ *🎥 VIDEO DL 🎥* ┐', '',
+    '┌ *VIDEO INFO* ┐',
+    '🎵 *Title:* ' + s.title
   ];
-  if (s.duration) lines.push('⏱️ Time: ' + s.duration);
-  if (s.views) lines.push('👁️ Views: ' + s.views);
-  if (s.ago) lines.push('🌐 Ago: ' + s.ago);
-  if (s.channel) lines.push('👤 Channel: ' + s.channel);
-  lines.push('🔗 Url: ' + s.source, '', '© Powered By Zero MD');
+  if (s.duration) lines.push('⏱️ *Time:* ' + s.duration);
+  if (s.views) lines.push('👁️ *Views:* ' + s.views);
+  if (s.ago) lines.push('🌐 *Ago:* ' + s.ago);
+  if (s.channel) lines.push('👤 *Channel:* ' + s.channel);
+  lines.push('🔗 *Url:* ' + s.source, '', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
   return sendCard(ctx, s, lines.join('\n'), [
     { id: 'options', text: '📋 Select Options' },
     { id: 'menu', text: '🏠 Main Menu' }
@@ -392,6 +395,9 @@ async function deliver(ctx, s, kind, format) {
   if (kind === 'audio' && format === 'voice') {
     const voice = await makeVoice(media.buffer);
     await ctx.sock.sendMessage(ctx.jid, { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: ctx.m });
+  } else if (kind === 'audio' && format === 'audio') {
+    // Regular audio message (plays inline, NOT a voice note).
+    await ctx.sock.sendMessage(ctx.jid, { audio: media.buffer, mimetype: 'audio/mpeg', fileName: name + '.mp3', caption, ptt: false }, { quoted: ctx.m });
   } else if (kind === 'audio') {
     await ctx.sock.sendMessage(ctx.jid, { document: media.buffer, mimetype: 'audio/mpeg', fileName: name + '.mp3', caption }, { quoted: ctx.m });
   } else {
@@ -533,7 +539,7 @@ const ytPlugin = {
       }
       if (s.stage === 'format') {
         const format = action.split(':')[0];
-        const allowed = s.kind === 'audio' ? ['voice', 'document'] : ['video', 'document'];
+        const allowed = s.kind === 'audio' ? ['voice', 'audio', 'document'] : ['video', 'document'];
         if (!allowed.includes(format)) { await ctx.reply('❌ Invalid format selection.'); sessions.delete(key); return true; }
         await deliver(ctx, s, s.kind, format);
         sessions.delete(key);
