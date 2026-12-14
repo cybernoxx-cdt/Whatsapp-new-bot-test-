@@ -1501,12 +1501,44 @@ function cacheMessage(m) {
     const id = m?.key?.id;
     if (!id || !m.message) return;
     const inner = unwrapMessage(m.message);
-    if (!(inner.imageMessage || inner.videoMessage || inner.audioMessage || inner.documentMessage || inner.stickerMessage || m.message.viewOnceMessage || m.message.viewOnceMessageV2)) return;
+    // Text messages too, not just media: getMessage must be able to return
+    // the ORIGINAL message when WhatsApp retries an edit, poll vote or
+    // reaction — without it the recipient stays on "Waiting for this
+    // message" (upstream troubleshooting / production checklist, Dec 2026).
+    // The bot's own sent messages flow back through this handler as
+    // fromMe upserts, so its ping message is cached here too and its edit
+    // can be retried/decrypted.
+    if (!(inner.conversation || inner.extendedTextMessage || inner.imageMessage || inner.videoMessage || inner.audioMessage || inner.documentMessage || inner.stickerMessage || m.message.viewOnceMessage || m.message.viewOnceMessageV2)) return;
     MSG_CACHE.delete(id);
     MSG_CACHE.set(id, m);
     if (MSG_CACHE.size > MSG_CACHE_MAX) MSG_CACHE.delete(MSG_CACHE.keys().next().value);
 }
 const getCachedMessage = (id) => (id ? MSG_CACHE.get(id) || null : null);
+
+// Process-level retry-counter store for the socket (survives socket
+// reconnects; the library default is created per socket and resets on
+// reconnect). 1h TTL, same as the library default. Matches the CacheStore
+// shape udmodz expects: get / set / del / flushAll.
+const msgRetryCounterStore = (() => {
+    const store = new Map();
+    return {
+        get: (key) => {
+            const entry = store.get(key);
+            if (!entry) return undefined;
+            if (entry.expires <= Date.now()) { store.delete(key); return undefined; }
+            return entry.value;
+        },
+        set: (key, value) => {
+            store.set(key, { value, expires: Date.now() + 3600_000 });
+            if (store.size > 5000) {
+                const now = Date.now();
+                for (const [k, entry] of store) if (entry.expires <= now) store.delete(k);
+            }
+        },
+        del: (key) => { store.delete(key); },
+        flushAll: () => { store.clear(); },
+    };
+})();
 
 async function executeCommand(sock, m) {
     const body = extractCommandText(m.message);
@@ -1837,6 +1869,10 @@ async function start() {
     const sock = makeWASocket({
         logger,
         getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
+        // Persistent retry counter: without it the retry limit resets on
+        // every reconnect and failed decrypts (edits, poll votes) can
+        // loop or stall on "Waiting for this message".
+        msgRetryCounterCache: msgRetryCounterStore,
         // Android-class identity: WhatsApp withholds view-once media from web-class devices (Nov 2026).
         browser: B.Browsers.android('Chrome'),
         keepAliveIntervalMs: 15000,

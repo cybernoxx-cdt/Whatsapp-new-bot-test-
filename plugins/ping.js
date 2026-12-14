@@ -7,14 +7,20 @@ export default {
     ownerOnly: false,
 
     async run({ sock, jid, m, config }) {
-        // No message edit here: run #845 showed an edited reply from a
-        // linked device renders as "Waiting for this message" on the
-        // phone (it cannot apply the edit to the linked device's message
-        // in the self-chat). Two plain messages instead.
+        // One message, edited in place to the result — the original
+        // behaviour. No "Pinging..." text: the message arrives and is
+        // edited to show the ping. The edit renders correctly now that
+        // replies go to the PN Alt JID (run #845's "Waiting" was the
+        // LID-addressed edit); if the edit ever throws, the fallback
+        // sends the result as a new message.
         const t = Date.now();
-        await sock.sendMessage(jid, { text: '🏓 Pinging...' }, { quoted: m });
+        const sent = await sock.sendMessage(jid, { text: '🏓' }, { quoted: m });
         const ms = Date.now() - t;
         const result = `🏓 *Pong!*\n⚡ Speed: *${ms} ms*\n\n${config.texts.footer}`;
-        await sock.sendMessage(jid, { text: result }, { quoted: m });
+        try {
+            await sock.sendMessage(jid, { text: result, edit: sent.key });
+        } catch {
+            await sock.sendMessage(jid, { text: result }, { quoted: m });
+        }
     },
 };
