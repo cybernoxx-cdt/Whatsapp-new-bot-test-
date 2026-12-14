@@ -267,10 +267,10 @@ async function sendAudioSticker(sock,jid,sticker,animated,audio) {
     prepared.stickerMessage.isAnimated = Boolean(animated);
     prepared.stickerMessage.audioMessage = audio;
 
-    // Sound stickers use BOTH layers: StickerMessage.audioMessage (field 26,
-    // native in udmodz's WAProto) inside the top-level audioStickerMessage
-    // FutureProofMessage wrapper (field 134, NOT in udmodz's proto — restored
-    // by lib/audio-sticker-proto.js, the old dnuz-era workaround).
+    // Sound stickers use BOTH layers: StickerMessage.audioMessage (field 26)
+    // inside the top-level audioStickerMessage FutureProofMessage wrapper
+    // (field 134). NEITHER is in udmodz's proto — both are restored by
+    // lib/audio-sticker-proto.js (the old dnuz-era workaround).
     await sock.relayMessage(jid, {
         __proto__: prepared,
         audioStickerMessage: { message: prepared },
