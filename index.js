@@ -454,7 +454,11 @@ const dbOn = () => mongoose.connection.readyState === 1;
 let CALL_ON = config.autoCallDefault;
 let ALWAYS_OFFLINE = true;
 const ALWAYS_OFFLINE_KEY = `alwaysOffline:${SESSION_KEY}`;
-let BOT_MODE = 'inbox';
+// Bot mode is stored per session in MongoDB (one mode per connected
+// number), the same way Always Offline is keyed. Default is Private.
+const BOT_MODE_KEY = `botMode:${SESSION_KEY}`;
+const BOT_MODE_CONFIGURED_KEY = `botModeConfigured:${SESSION_KEY}`;
+let BOT_MODE = 'self';
 let ACTIVE_SOCKET = null;
 let connectNoticeSent = false;
 const DEFAULT_CONNECT_IMAGE = 'https://file.dnuz.top/w2cqgb.jpeg';
@@ -470,15 +474,15 @@ async function loadSettings() {
             const offlineSetting = await Setting.findOne({ key: ALWAYS_OFFLINE_KEY });
             ALWAYS_OFFLINE = typeof offlineSetting?.value === 'boolean' ? offlineSetting.value : true;
             if (!offlineSetting) await Setting.findOneAndUpdate({ key: ALWAYS_OFFLINE_KEY }, { value: true }, { upsert: true });
-            const mode = await Setting.findOne({ key: 'botMode' });
-            const modeConfigured = await Setting.findOne({ key: 'botModeConfigured' });
+            const mode = await Setting.findOne({ key: BOT_MODE_KEY });
+            const modeConfigured = await Setting.findOne({ key: BOT_MODE_CONFIGURED_KEY });
             if (modeConfigured?.value === true && ['self', 'inbox', 'group', 'both'].includes(mode?.value)) {
                 BOT_MODE = mode.value;
             } else {
                 BOT_MODE = ['self', 'inbox', 'group', 'both'].includes(process.env.BOT_MODE)
-                    ? process.env.BOT_MODE : 'inbox';
-                await Setting.findOneAndUpdate({ key: 'botMode' }, { value: BOT_MODE }, { upsert: true });
-                await Setting.findOneAndUpdate({ key: 'botModeConfigured' }, { value: true }, { upsert: true });
+                    ? process.env.BOT_MODE : 'self';
+                await Setting.findOneAndUpdate({ key: BOT_MODE_KEY }, { value: BOT_MODE }, { upsert: true });
+                await Setting.findOneAndUpdate({ key: BOT_MODE_CONFIGURED_KEY }, { value: true }, { upsert: true });
             }
             const connectImage = await Setting.findOne({ key: 'connectImageUrl' });
             const menuImage = await Setting.findOne({ key: 'menuImageUrl' });
@@ -488,12 +492,12 @@ async function loadSettings() {
             const j = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
             if (typeof j.autoCall === 'boolean') CALL_ON = j.autoCall;
             if (typeof j[ALWAYS_OFFLINE_KEY] === 'boolean') ALWAYS_OFFLINE = j[ALWAYS_OFFLINE_KEY];
-            if (j.botModeConfigured === true && ['self', 'inbox', 'group', 'both'].includes(j.botMode)) {
-                BOT_MODE = j.botMode;
+            if (j[BOT_MODE_CONFIGURED_KEY] === true && ['self', 'inbox', 'group', 'both'].includes(j[BOT_MODE_KEY])) {
+                BOT_MODE = j[BOT_MODE_KEY];
             } else {
                 BOT_MODE = ['self', 'inbox', 'group', 'both'].includes(process.env.BOT_MODE)
-                    ? process.env.BOT_MODE : 'inbox';
-                fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...j, botMode: BOT_MODE, botModeConfigured: true }, null, 2));
+                    ? process.env.BOT_MODE : 'self';
+                fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...j, [BOT_MODE_KEY]: BOT_MODE, [BOT_MODE_CONFIGURED_KEY]: true }, null, 2));
             }
             CONNECT_IMAGE_URL = j.connectImageUrl || DEFAULT_CONNECT_IMAGE;
             MENU_IMAGE_URL = j.menuImageUrl || DEFAULT_MENU_IMAGE;
@@ -553,7 +557,7 @@ async function setCallOn(v) {
         } else {
             fs.mkdirSync('./data', { recursive: true });
             const current = fs.existsSync(SETTINGS_FILE) ? JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) : {};
-            fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, autoCall: v, botMode: BOT_MODE }, null, 2));
+            fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, autoCall: v, [BOT_MODE_KEY]: BOT_MODE }, null, 2));
         }
     } catch (e) { console.log('Settings save error:', e.message); }
 }
@@ -574,16 +578,16 @@ async function saveImageSettings() {
 }
 
 async function setBotMode(mode) {
-    BOT_MODE = ['self', 'inbox', 'group', 'both'].includes(mode) ? mode : 'inbox';
+    BOT_MODE = ['self', 'inbox', 'group', 'both'].includes(mode) ? mode : 'self';
     try {
         if (dbOn()) {
-            await Setting.findOneAndUpdate({ key: 'botMode' }, { value: BOT_MODE }, { upsert: true });
-            await Setting.findOneAndUpdate({ key: 'botModeConfigured' }, { value: true }, { upsert: true });
+            await Setting.findOneAndUpdate({ key: BOT_MODE_KEY }, { value: BOT_MODE }, { upsert: true });
+            await Setting.findOneAndUpdate({ key: BOT_MODE_CONFIGURED_KEY }, { value: true }, { upsert: true });
         }
         else {
             fs.mkdirSync('./data', { recursive: true });
             const current = fs.existsSync(SETTINGS_FILE) ? JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) : {};
-            fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, botMode: BOT_MODE, botModeConfigured: true }, null, 2));
+            fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, [BOT_MODE_KEY]: BOT_MODE, [BOT_MODE_CONFIGURED_KEY]: true }, null, 2));
         }
     } catch (e) { console.log('Bot mode save error:', e.message); }
     if (ACTIVE_SOCKET) ACTIVE_SOCKET.public = BOT_MODE !== 'self';
@@ -1635,14 +1639,35 @@ async function executeCommand(sock, m) {
     if (isMode || isSelf || isPublic) {
         if (!isOwner) return;
         const requested = isMode ? rawArgs.join('').toLowerCase().replace(/\s+/g, '') : (isSelf ? 'self' : 'both');
-        const aliases = { 'inbox&group': 'both', 'inbox+group': 'both', 'inboxandgroup': 'both', 'public': 'both' };
+        const aliases = { 'inbox&group': 'both', 'inbox+group': 'both', 'inboxandgroup': 'both', 'public': 'both', 'private': 'self', 'groups': 'group', 'groupsonly': 'group', 'inboxonly': 'inbox' };
         const nextMode = aliases[requested] || requested;
+        const modeNames = { self: 'Private', inbox: 'Inbox Only', group: 'Groups Only', both: 'Public' };
         if (!['self', 'inbox', 'group', 'both'].includes(nextMode)) {
-            return reply(`⚙️ *Bot Mode*\n\n• ${prefix}mode self\n• ${prefix}mode inbox\n• ${prefix}mode group\n• ${prefix}mode both`);
+            // Beautiful mode card — no boxes, `code` + **bold**, Zero MD style —
+            // plus a classic list picker (renders in the self-chat AND normal chats).
+            const card = `✨ *Zero MD — Mode Config*\n\n📌 *Current Mode:* \`${modeNames[BOT_MODE]}\`\n\n*Pick a mode below:*\n• *Public* — \`Everyone, everywhere\`\n• *Private* — \`Owner only\`\n• *Groups Only* — \`Groups only\`\n• *Inbox Only* — \`Inbox only\`\n\n▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱`;
+            try { await sock.sendMessage(jid, { text: card }, { quoted: m }); } catch {}
+            try {
+                await sock.sendMessage(jid, {
+                    text: '👇 Choose a mode from the list below.',
+                    title: '✨ Zero MD — Mode Config',
+                    footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
+                    buttonText: '📋 Select a mode',
+                    sections: [{ title: 'MODES', rows: [
+                        { title: '🌍 Public Mode', rowId: `${prefix}mode both`, description: 'Everyone, everywhere' },
+                        { title: '🔒 Private Mode', rowId: `${prefix}mode self`, description: 'Owner only' },
+                        { title: '👥 Groups Only', rowId: `${prefix}mode group`, description: 'Groups only' },
+                        { title: '📥 Inbox Only', rowId: `${prefix}mode inbox`, description: 'Inbox only' },
+                    ] }],
+                }, { quoted: m });
+            } catch (e) {
+                console.log('[MODE] List failed, card already sent:', e.message);
+            }
+            return;
         }
         await setBotMode(nextMode);
-        const labels = { self: 'OWNER ONLY', inbox: 'INBOX ONLY', group: 'GROUP ONLY', both: 'INBOX & GROUP' };
-        return reply(`✅ *Mode updated:* ${labels[BOT_MODE]}\n\n${texts.footer}`);
+        const labels = { self: 'PRIVATE', inbox: 'INBOX ONLY', group: 'GROUPS ONLY', both: 'PUBLIC' };
+        return reply(`✅ *Mode updated:* \`${labels[BOT_MODE]}\`\n\n📌 *Current Mode:* \`${modeNames[BOT_MODE]}\`\n\n${texts.footer}`);
     }
 
     if (isVcall || isAcall) {
@@ -1981,6 +2006,31 @@ async function start() {
                                 { text: '💓 Alive', id: `${prefix}alive` },
                             ],
                         });
+                        // ButtonV2 (legacy reply buttons) below the connect card —
+                        // nativeFlow drops in the self-chat, ButtonV2 renders there.
+                        // Thumbnail fetch is retried without it so the buttons still
+                        // arrive even if the image host is unreachable.
+                        try {
+                            const connectButtons = new B.MB.ButtonV2(sock)
+                                .setBody('⚙️ *Zero MD — Connected*')
+                                .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
+                                .setThumbnail(CONNECT_IMAGE_URL)
+                                .addButton('📋 Menu', `${prefix}menu`)
+                                .addButton('💓 Alive', `${prefix}alive`);
+                            await connectButtons.send(selfJid);
+                        } catch (e) {
+                            console.log('Connect ButtonV2 with thumbnail failed, retrying plain:', e.message);
+                            try {
+                                const plainButtons = new B.MB.ButtonV2(sock)
+                                    .setBody('⚙️ *Zero MD — Connected*')
+                                    .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
+                                    .addButton('📋 Menu', `${prefix}menu`)
+                                    .addButton('💓 Alive', `${prefix}alive`);
+                                await plainButtons.send(selfJid);
+                            } catch (e2) {
+                                console.log('Connect ButtonV2 failed:', e2.message);
+                            }
+                        }
                         connectNoticeSent = true;
                     } catch (e) {
                         console.log('Connect notice delivery failed:', e.message);
