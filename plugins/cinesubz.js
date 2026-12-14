@@ -1,6 +1,7 @@
 // Zero MD — CineSubz TV quality picker + real WhatsApp MP4 document delivery
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCineSubzVideo } from '../lib/cinesubz-delivery.js';
+import { sendCarousel, carouselCard } from '../lib/carousel.js';
 const BASE = 'https://mochi-apis.koyeb.app/api/movie/cinesubz';
 const KEY = process.env.MOCHI_API_KEY || process.env.DNUZ_API_KEY || process.env.CINESUBZ_API_KEY || '';
 const sessions = new Map();
@@ -261,8 +262,37 @@ async function search(c, query, filter = 'all') {
   if (!items.length) return say(c, '*😕 No results found. Try another title.*');
   setSession(c, { mode: 'search', items });
   const visibleMovies = items.filter(x => x.kind === 'movie'), visibleTvs = items.filter(x => x.kind === 'tv');
-  const labels = items.map((item, i) => `${i + 1}. ${item.kind === 'tv' ? '📺' : '🎬'} ${item.title}`);
-  const sections = [{ title: '🎬 MOVIES', rows: visibleMovies.map(item => ({ id: `cz:${getSession(c).flowId}:${items.indexOf(item) + 1}`, title: item.title, description: item.year ? String(item.year) : 'Movie' })) }, { title: '📺 TV SERIES', rows: visibleTvs.map(item => ({ id: `cz:${getSession(c).flowId}:${items.indexOf(item) + 1}`, title: item.title, description: 'TV Series' })) }];
+  // Carousel attempt: one card per title with its poster. A card tap sends
+  // id `cz:<flowId>:<n>`, which plainReply() already parses. Fewer than 2
+  // posters, or a failed carousel send, falls back to the existing native
+  // list flow below — same results, same ids, same next steps.
+  const flowId = getSession(c).flowId;
+  const cards = [];
+  for (let i = 0; i < items.length; i++) {
+    const poster = imageFrom([items[i]]);
+    if (!poster || !validImage(poster)) continue;
+    cards.push(carouselCard({
+      image: { url: poster },
+      caption: (items[i].kind === 'tv' ? '📺 ' : '🎬 ') + clean(items[i].title, 70) +
+        (items[i].year ? '\n📅 ' + clean(items[i].year, 20) : ''),
+      buttonText: '▶ Select',
+      buttonId: 'cz:' + flowId + ':' + (i + 1)
+    }));
+  }
+  if (cards.length >= 2) {
+    const sent = await sendCarousel(c.sock, c.jid,
+      { body: formatSearch(data.query || query, visibleMovies, visibleTvs), footer: '✦ Zero MD', cards }, c.m);
+    if (sent) {
+      const current = getSession(c);
+      if (current) {
+        current.promptId = sent?.key?.id || null;
+        current.busy = false;
+        rememberMenuFlow(c, current, sent.key.id);
+      }
+      return sent;
+    }
+  }
+  const sections = [{ title: '🎬 MOVIES', rows: visibleMovies.map(item => ({ id: `cz:${flowId}:${items.indexOf(item) + 1}`, title: item.title, description: item.year ? String(item.year) : 'Movie' })) }, { title: '📺 TV SERIES', rows: visibleTvs.map(item => ({ id: `cz:${flowId}:${items.indexOf(item) + 1}`, title: item.title, description: 'TV Series' })) }];
   return promptWithButtons(c, formatSearch(data.query || query, visibleMovies, visibleTvs), [], [], { image: 'https://file.dnuz.top/f2fuok.jpeg', buttonText: 'Select Title', sections });
 }
 
