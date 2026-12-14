@@ -21,6 +21,27 @@
 // uses). Only a clean ack counts as success — then a ✅ react and
 // nothing else. No ack / ack with an error = ❌ react + short error.
 // There is deliberately NO success message.
+//
+// 400 ROOT CAUSE (Dec 2026, live): WhatsApp nacks a status stanza
+// with <ack error="400"/> when the sender-key identity's addressing
+// domain disagrees with the audience's domain (Baileys #2794/#2841;
+// same failure documented in Amarula + the queen-senaya fork, which
+// fixes it by aligning the addressing mode with statusJidList).
+// Elaina 1.4.7 src/Socket/messages-send.js:627-628 defaults the mode
+// to 'lid' for status sends (no group metadata exists for status, and
+// nothing sets addressing_mode) — so the sender key is distributed
+// under meLid while the whole audience/devices are PN. The dnuz-era
+// plugin worked because dnuz 0.1.6 predated the LID-default relay
+// (PN identity throughout). The fix is to force PN addressing on the
+// status send via additionalAttributes: { addressing_mode: 'pn' } —
+// sendMessage passes options.additionalAttributes straight into
+// relayMessage, which reads it FIRST at :627, so the sender identity
+// becomes meId (PN), uniform with the PN audience. The attribute also
+// lands on the stanza itself, the same mechanism Elaina uses for
+// group stanzas. featureEligibilities / broadcast:true / the list
+// size are NOT the cause (featureEligibilities is a real proto field
+// in the wiki's verified example; broadcast:true is ignored by the
+// generator; the old 120-chunk sends failed the same way).
 import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -244,9 +265,12 @@ export default {
       // send is gated on the server ack — no ack, no success.
       const sendStatusPart = async (payload, audience) => {
         try {
+          // addressing_mode 'pn' is REQUIRED (see header): without it the
+          // relay defaults the sender-key identity to meLid while the
+          // audience is PN, and WhatsApp nacks the stanza with 400.
           const sent = await sock.sendMessage('status@broadcast',
             { ...payload, contextInfo: { featureEligibilities: { canBeReshared: true } } },
-            { broadcast: true, statusJidList: audience });
+            { broadcast: true, statusJidList: audience, additionalAttributes: { addressing_mode: 'pn' } });
           const id = sent?.key?.id;
           if (!id) throw new Error('WhatsApp returned no message key for the status upload.');
           await waitForServerAck(sock, id);
