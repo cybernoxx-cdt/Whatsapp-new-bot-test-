@@ -42,7 +42,7 @@
 // size are NOT the cause (featureEligibilities is a real proto field
 // in the wiki's verified example; broadcast:true is ignored by the
 // generator; the old 120-chunk sends failed the same way).
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@udmodz0/baileys';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';

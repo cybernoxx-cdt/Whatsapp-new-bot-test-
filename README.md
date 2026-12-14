@@ -1,11 +1,11 @@
 # ▱ ▰ 𝗭𝗈𝗋𝗈 𝗠𝖣 ▰ ▱
 
-> **Runtime:** Node.js 20+ (22 recommended) · `@rexxhayanasi/elaina-baileys@1.4.7` (exact pin — re-test call handling before changing versions).
-> **Calls:** Elaina VoIP (`makeVoipClient`) — one active call per linked device/session; `.acall` / `.vcall` / `.gcall` play converted media via playlist and end when it finishes. Incoming one-to-one auto-answer is best-effort via the adapter in `lib/elaina-voip.js` and needs a live test after deploy.
+> **Runtime:** Node.js 20+ (22 recommended) · `@udmodz0/baileys@7.0.4` (exact pin — re-test call handling before changing versions).
+> **Calls:** udmodz VoIP (`Voip` playlist wrapper) — one active call per linked device/session; `.acall` / `.vcall` / `.gcall` play converted media via playlist and end when it finishes. Incoming one-to-one auto-answer is best-effort via the adapter in `lib/udmodz-voip.js` and needs a live test after deploy.
 > **MongoDB:** `MONGODB_URI` is required for session persistence on GitHub Actions; without it the bot cannot save its session and will need re-pairing after every restart. Existing multi-file session format is kept (restored to disk, mirrored back to MongoDB) — no session-format migration.
 > **Env:** copy `.env.example` to `.env` and fill in the required secrets — never commit real secrets. Optional `PAIRING_CODE` (exactly 8 characters) requests a custom pairing code locally.
 
-WhatsApp VoIP bot using `@rexxhayanasi/elaina-baileys` 1.4.7 (ESM, native-flow button menus, LID/PN-aware owner checks).
+WhatsApp VoIP bot using `@udmodz0/baileys` 7.0.4 (ESM, native-flow button menus, LID/PN-aware owner checks).
 
 ## Commands
 
@@ -61,7 +61,7 @@ Never commit WhatsApp session credentials, API keys, database connection strings
 Configure `config.voip.maxConcurrentCalls` in `config.js` (supported range: 1–5; default: 2). The same value controls the VoIP engine capacity and the maximum number of recipients accepted by each `.vcall` / `.acall` command. Duplicate numbers are rejected, and per-recipient call failures are reported independently.
 
 ## Call updates
-- Elaina supports one active call per linked device, so calls are serialized per session regardless of `CALL_LIMIT`.
+- udmodz supports one active call per linked device, so calls are serialized per session regardless of `CALL_LIMIT`.
 - `.acall 9477xxxxxxx,9476xxxxxxx [link]` / `.vcall ...` dial many numbers at once; media is converted only once.
 - Any audio link/file (mp3, m4a, wav, no extension...) is auto-converted to `.ogg` (Opus); any video to `.mp4` (H.264). Type is detected from the real content, not the URL.
 

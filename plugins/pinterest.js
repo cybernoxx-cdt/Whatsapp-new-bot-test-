@@ -85,7 +85,7 @@ export default {
                 }, { quoted: m });
             } else {
                 // Native album support is available in the repository's pinned
-                // @rexxhayanasi/elaina-baileys version. Keep all images in one grouped message.
+                // @udmodz0/baileys version. Keep all images in one grouped message.
                 images[0].caption = header + '\n\n' + images[0].caption;
                 await sock.sendMessage(jid, { album: images }, { quoted: m });
             }

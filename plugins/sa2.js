@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import ffprobeStatic from 'ffprobe-static';
-import * as B from '@rexxhayanasi/elaina-baileys';
+import * as B from '@udmodz0/baileys';
 
 const exec = promisify(execFile);
 const ffprobePath = ffprobeStatic?.path || ffprobeStatic;
@@ -65,7 +65,7 @@ function getMedia(ctx) {
     return quoted ? { ...quoted, own: false, stanzaId: info.stanzaId } : null;
 }
 async function readMedia(content, kind) {
-    if (typeof downloadContentFromMessage !== 'function') throw new Error('Elaina downloadContentFromMessage export is missing.');
+    if (typeof downloadContentFromMessage !== 'function') throw new Error('Baileys downloadContentFromMessage export is missing.');
     const stream = await downloadContentFromMessage(content, kind);
     const chunks = []; let total = 0;
     for await (const chunk of stream) {
@@ -246,7 +246,7 @@ async function makeAudio(sock, buffer, ext, seconds, maxDuration = MAX_AUDIO_SEC
         '-af','aresample=48000:async=1:first_pts=0','-c:a','libopus','-b:a','48k','-vbr','on',
         '-compression_level','10','-ac','1','-ar','48000','-application','audio','-avoid_negative_ts','make_zero','-f','ogg']);
     if (data.length < 200) throw new Error('Audio is empty or too short.');
-    if (typeof prepareWAMessageMedia !== 'function') throw new Error('Elaina prepareWAMessageMedia export is missing.');
+    if (typeof prepareWAMessageMedia !== 'function') throw new Error('Baileys prepareWAMessageMedia export is missing.');
     const prepared = await prepareWAMessageMedia({audio:data,mimetype:'audio/ogg; codecs=opus',ptt:true},{upload:sock.waUploadToServer});
     const audio = prepared?.audioMessage;
     if (!audio) throw new Error('Baileys could not prepare audio upload.');
@@ -264,7 +264,7 @@ async function sendAudioSticker(sock,jid,sticker,animated,audio) {
     prepared.stickerMessage.isAnimated = Boolean(animated);
     prepared.stickerMessage.audioMessage = audio;
 
-    // Elaina's WAProto natively encodes both sound-sticker layers:
+    // udmodz's WAProto natively encodes both sound-sticker layers:
     // StickerMessage.audioMessage (field 26) inside the top-level
     // audioStickerMessage FutureProofMessage wrapper (field 134).
     // No proto monkey-patching (the old @dnuzi workaround) is needed.

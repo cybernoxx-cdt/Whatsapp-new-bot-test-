@@ -37,7 +37,7 @@
 // getCachedMessage — do not keep a second copy here. The cache matters:
 // WhatsApp strips url/mediaKey/directPath from QUOTED copies, so .vv must
 // download from the ORIGINAL message the bot received while online.
-import { downloadContentFromMessage, downloadMediaMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage, downloadMediaMessage } from '@udmodz0/baileys';
 import pino from 'pino';
 import { unwrapMessage, containsViewOnce } from '../lib/unwrap.js';
 

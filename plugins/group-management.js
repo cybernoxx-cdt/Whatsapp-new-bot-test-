@@ -1,6 +1,6 @@
 // Group Management commands. Owner / bot number only — everyone else
 // gets no response at all (silent flag + ownerOnly gate in index.js).
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@udmodz0/baileys';
 
 const digits = (v) => String(v || '').replace(/[^0-9]/g, '');
 const bare = (jid) => String(jid || '').split(':')[0].split('@')[0];

@@ -1,7 +1,7 @@
 // Zero MD features: album messages, channel helpers, call links,
 // profile photo, and group calls. Owner-only where the action changes the
 // linked account or starts a call.
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@udmodz0/baileys';
 
 const HELP = (prefix) => [
     '✨ *ZERO MD FEATURES*',

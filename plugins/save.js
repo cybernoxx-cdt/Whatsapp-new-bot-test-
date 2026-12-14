@@ -1,5 +1,5 @@
 // Zero MD — save a viewed WhatsApp status to the connected account inbox
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@udmodz0/baileys';
 function unwrap(message) {
   let current = message || {};
   for (let i = 0; i < 8; i++) {
