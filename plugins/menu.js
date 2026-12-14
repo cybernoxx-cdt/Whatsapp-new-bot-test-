@@ -19,7 +19,7 @@ const ALIASES = {
   settings: 'owner', audio: 'media', sticker: 'fun', tool: 'tools',
   utility: 'tools', utilities: 'tools', voip: 'call', main: 'general', info: 'general'
 };
-const HIDDEN = new Set(['menu', 'allcmds', 'xnxx', 'hentai', 'porn', 'adult', 'nsfw']);
+const HIDDEN = new Set(['menu', 'allcmds', 'xnxx', 'hentai', 'porn', 'adult', 'nsfw', 'testall']);
 
 function categoryOf(plugin) {
   const raw = String(plugin.category || 'general').toLowerCase().trim();
