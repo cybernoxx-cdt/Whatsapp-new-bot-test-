@@ -6,7 +6,7 @@
 // a second stage, used when the probes disagree or ban date/appeal details are
 // needed (only exist returns an appeal_token for banned numbers).
 // Usage:  .check 94771234567     |     .check 94771234567,94777654321   (up to 10)
-import * as B from '@udmodz0/baileys';
+import * as B from '@rexxhayanasi/elaina-baileys';
 
 const MAX_NUMBERS = 10;
 const ENDPOINT = 'https://v.whatsapp.net/v2/exist';

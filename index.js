@@ -3,7 +3,7 @@
 //  Pair code (logs) → session saved in MongoDB • Auto call + .vcall / .acall (multi-call, auto convert)
 // ============================================================
 
-import * as B from '@udmodz0/baileys';
+import * as B from '@rexxhayanasi/elaina-baileys';
 import fs from 'fs';
 import crypto from 'crypto';
 import sharp from 'sharp';
@@ -22,7 +22,7 @@ import { getLatestCallMedia } from './lib/media-store.js';
 import { sendMenuMedia } from './lib/menu-media.js';
 import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/media-convert.js';
 import { getReconnectDelay } from './lib/reconnect-policy.js';
-import { createVoipAdapter } from './lib/udmodz-voip.js';
+import { createVoipAdapter } from './lib/elaina-voip.js';
 
 // ---- Safe, concise logging: never print Signal ratchet/session objects ----
 const _rawLog = console.log.bind(console);
@@ -123,7 +123,7 @@ const DisconnectReason = pick('DisconnectReason');
 const makeCacheableSignalKeyStore = pick('makeCacheableSignalKeyStore');
 
 if (typeof useMultiFileAuthState !== 'function') {
-    console.log('❌ Baileys exports missing useMultiFileAuthState:', Object.keys(B));
+    console.log('❌ Elaina Baileys exports missing useMultiFileAuthState:', Object.keys(B));
     process.exit(1);
 }
 
@@ -726,42 +726,26 @@ function mediaDurationMs(file) {
 
 // Logs the whole life of a call so we can see exactly where video stops (send these lines when reporting a problem)
 function watchCall(call, label) {
-    for (const ev of ['ringing', 'connected', 'ended', 'error', 'peer_video', 'inbound_video', 'downgraded', 'playlist_ended']) {
+    for (const ev of ['ringing', 'connected', 'track', 'trackend', 'videotrack', 'videotrackend', 'idle']) {
         call.on(ev, (info) => console.log(`🔎 [${label}] ${ev}`, info !== undefined ? JSON.stringify(info) : ''));
     }
 }
 
 
-// udmodz emits string states via events, not a numeric .state — map them to
-// the legacy numeric codes (1 dialing/ringing, 6 active, 0 ended) so the
-// call sites watching for 4/5 (answered) and 6 (active) keep working.
-// There is no separate answered-but-not-active state in udmodz:
-// 'connected' IS Active, and the 90 s answer timer is cancelled on it
-// (see armAutoHangup: startMediaTimer clears it on 'connected').
+// Elaina emits ringing(2)/connected(6) only — states 4 (AcceptSent) / 5
+// (AcceptReceived) are silent, so "answered" can never show without polling.
 function watchCallState(call, onState) {
     let last = -1;
-    const fire = (state) => {
-        if (state === last) return;
+    const timer = setInterval(() => {
+        const state = Number(call?.state);
+        if (!Number.isFinite(state) || state === last) return;
         last = state;
         onState(state);
-    };
-    const onRinging = () => fire(1);
-    const onConnected = () => fire(6);
-    const onEnded = () => { fire(0); cleanup(); };
-    const cleanup = () => {
-        try { call.off?.('ringing', onRinging); } catch {}
-        try { call.off?.('connected', onConnected); } catch {}
-        try { call.off?.('ended', onEnded); } catch {}
-    };
-    try { call.on?.('ringing', onRinging); } catch {}
-    try { call.on?.('connected', onConnected); } catch {}
-    try { call.on?.('ended', onEnded); } catch {}
-    // Already connected/ended (missed events): fire immediately.
-    try {
-        if (call._ended) fire(0);
-        else if (call.state !== undefined && Number(call.state) === 6) fire(6);
-    } catch {}
-    return { stop: cleanup };
+        if (state === 0 || state === 6 || state === 13) clearInterval(timer);
+    }, 1000);
+    timer.unref?.();
+    call.on('ended', () => clearInterval(timer));
+    return timer;
 }
 
 // Make sure the call really ends when the media is over (library has no end-timer for video + loops audio).
@@ -865,11 +849,9 @@ async function armAutoHangup(call, file, label, startNow = false) {
         void startMediaTimer();
     }
 }
-// Incoming-call playback is handled by the udmodz Voip playlist via
-// lib/udmodz-voip.js (playIncoming swaps in real media with
-// coordinator.loadAudio/loadVideo). The old @dnuzi coordinator PCM/video
-// feeder paths (loadAudio/loadVideo/feedLiveAudio) do not exist in udmodz
-// either — the swap goes through the coordinator, not the call object.
+// Incoming-call playback is handled by the Elaina playlist feeder via
+// lib/elaina-voip.js (playIncoming). The old @dnuzi coordinator PCM/video
+// feeder paths (loadAudio/loadVideo/feedLiveAudio) do not exist in Elaina.
 
 // ================= SESSION =================
 const SESSION_DIR = process.env.SESSION_DIR || (fs.existsSync('./auth_baileys/creds.json') ? './auth_baileys' : './session');
@@ -975,8 +957,8 @@ async function wipeSession() {
 const handled = new Set();      // calls already played / playing (prevents duplicates)
 const accepting = new Set();
 const pendingOut = new Map();   // outgoing calls waiting for the other side to answer
-let VOIP = null;                // current udmodz VoIP adapter (set after connect)
-let voipInitPromise = null;     // resolves only after the udmodz VoIP client connects
+let VOIP = null;                // current Elaina VoIP adapter (set after connect)
+let voipInitPromise = null;     // resolves only after the Elaina VoIP client connects
 let manualDialing = 0;          // ignore .vcall / .acall calls in the auto-handler
 let dialStartQueue = Promise.resolve(); // serialize call-slot checks so parallel targets cannot race
 let presencePulseTimer = null;
@@ -994,7 +976,7 @@ function pulseOnlinePresence(sock) {
 }
 
 function getActiveVoipCalls(voip) {
-    // udmodz keeps one top-level call per adapter (a group call counts as one).
+    // Elaina keeps exactly one active call per linked device.
     return typeof voip?.activeCount === 'function' ? voip.activeCount() : 0;
 }
 
@@ -1014,9 +996,9 @@ function queueVoipDial(voip, number, file, kind) {
     const task = dialStartQueue.then(async () => {
         await waitForVoipSlot(voip);
         if (VOIP !== voip) throw new Error('VoIP connection changed before dialing.');
-        // udmodz Voip.call: audio track (and video track for .vcall)
+        // Elaina playlist call: audio track (and video track for .vcall)
         // come from the same converted file; the call ends when the
-        // playlist is empty. See lib/udmodz-voip.js buildCallOptions().
+        // playlist is empty. See lib/elaina-voip.js buildCallOptions().
         return voip.call(number, file, kind);
     });
     dialStartQueue = task.then(() => undefined, () => undefined);
@@ -1034,7 +1016,7 @@ function markCallEnded(callId, reason = '') {
 }
 
 // Answer incoming one-to-one calls and play the configured/.tourl media
-// through udmodz's Voip playlist (accept on silence, then swap media in).
+// through Elaina's playlist feeder.
 async function answerIncoming(voip, sock, callInfo) {
     const callId = callInfo.id;
     const from = callInfo.from || callInfo.chatId;
@@ -1044,10 +1026,10 @@ async function answerIncoming(voip, sock, callInfo) {
     let call = null;
     try {
         if (endedCalls.has(callId)) return;
-        // Answer immediately on silence; real media is swapped in
+        // Answer immediately on silence/black; real media is swapped in
         // below once prepared, so a slow conversion never leaves the
-        // caller ringing. (udmodz accept is async — must be awaited.)
-        call = await voip.acceptIncoming({ id: callId, from, isVideo });
+        // caller ringing.
+        call = voip.acceptIncoming({ id: callId, from, isVideo });
         handled.add(callId);
         call.once('ended', reason => markCallEnded(callId, reason));
         console.log('✅ Incoming call accepted immediately:', callId);
@@ -1126,14 +1108,13 @@ async function setupVoip(sock) {
     const voip = await createVoipAdapter(sock, {
         ffmpegPath: FFMPEG,
         debug: String(config.voip.logLevel || '').toLowerCase() === 'debug',
-        callResolution: config.voip.callResolution || '480p',
     });
     VOIP = voip;
     console.log(`${SESSION_LABEL} 📡 VoIP listening (Zero MD)`);
     console.log('BOT_STATE=online');
     console.log('🎞️ Media loader ready (on-demand; saved uploads preferred).');
 
-    // udmodz surfaces incoming offers on sock.ev 'call' (status/isVideo/
+    // Elaina surfaces incoming offers on sock.ev 'call' (status/isVideo/
     // isGroup/from/id). Its own signaling bridge consumes the same stanza
     // for the WASM engine; acceptIncoming() then answers it.
     sock.ev.on('call', async (calls) => {
@@ -1236,9 +1217,8 @@ async function dialOut(kind, number, url) {
     return dialPrepared(kind, number, await resolveDialMedia(kind, url));
 }
 
-// udmodz group call (.gcall plugin): one group at a time, playlist media,
-// same conversion/limits as one-to-one manual calls. NOTE: udmodz has no
-// true group call — callMany dials each member as a parallel 1-to-1 call.
+// Elaina group call (.gcall plugin): one group at a time, playlist media,
+// same conversion/limits as one-to-one manual calls.
 async function dialGroup(groupJid, url) {
     const voip = await waitForVoip();
     if (getActiveVoipCalls(voip) >= MAX_CONCURRENT_CALLS) {
@@ -1476,7 +1456,7 @@ function senderNumbers(m) {
     ];
     // Only phone-number identities count for owner matching. An @lid value
     // is an opaque id, not a phone number: its digits must never be compared
-    // against owner numbers (udmodz exposes the PN form as *Alt/*Pn fields).
+    // against owner numbers (Elaina exposes the PN form as *Alt/*Pn fields).
     return [...new Set(candidates.filter(Boolean).filter(value => {
         const text = String(value);
         return !text.includes('@') || text.endsWith('@s.whatsapp.net');
@@ -1501,58 +1481,17 @@ function cacheMessage(m) {
     const id = m?.key?.id;
     if (!id || !m.message) return;
     const inner = unwrapMessage(m.message);
-    // Text messages too, not just media: getMessage must be able to return
-    // the ORIGINAL message when WhatsApp retries an edit, poll vote or
-    // reaction — without it the recipient stays on "Waiting for this
-    // message" (upstream troubleshooting / production checklist, Dec 2026).
-    // The bot's own sent messages flow back through this handler as
-    // fromMe upserts, so its ping message is cached here too and its edit
-    // can be retried/decrypted.
-    if (!(inner.conversation || inner.extendedTextMessage || inner.imageMessage || inner.videoMessage || inner.audioMessage || inner.documentMessage || inner.stickerMessage || m.message.viewOnceMessage || m.message.viewOnceMessageV2)) return;
+    if (!(inner.imageMessage || inner.videoMessage || inner.audioMessage || inner.documentMessage || inner.stickerMessage || m.message.viewOnceMessage || m.message.viewOnceMessageV2)) return;
     MSG_CACHE.delete(id);
     MSG_CACHE.set(id, m);
     if (MSG_CACHE.size > MSG_CACHE_MAX) MSG_CACHE.delete(MSG_CACHE.keys().next().value);
 }
 const getCachedMessage = (id) => (id ? MSG_CACHE.get(id) || null : null);
 
-// Process-level retry-counter store for the socket (survives socket
-// reconnects; the library default is created per socket and resets on
-// reconnect). 1h TTL, same as the library default. Matches the CacheStore
-// shape udmodz expects: get / set / del / flushAll.
-const msgRetryCounterStore = (() => {
-    const store = new Map();
-    return {
-        get: (key) => {
-            const entry = store.get(key);
-            if (!entry) return undefined;
-            if (entry.expires <= Date.now()) { store.delete(key); return undefined; }
-            return entry.value;
-        },
-        set: (key, value) => {
-            store.set(key, { value, expires: Date.now() + 3600_000 });
-            if (store.size > 5000) {
-                const now = Date.now();
-                for (const [k, entry] of store) if (entry.expires <= now) store.delete(k);
-            }
-        },
-        del: (key) => { store.delete(key); },
-        flushAll: () => { store.clear(); },
-    };
-})();
-
 async function executeCommand(sock, m) {
     const body = extractCommandText(m.message);
     const trimmed = String(body || '').trim();
-    // udmodz defaults to LID addressing: a DM/self-chat can arrive with
-    // remoteJid = ...@lid while the phone-number form sits in
-    // remoteJidAlt. Replies must go to the PN form — the phone's own
-    // chat/session is keyed to it, and LID-addressed replies from a
-    // linked device render as "Waiting for this message" or never arrive
-    // in the self-chat (run #845). Groups are unaffected (@g.us, no Alt).
-    const remoteJid = String(m.key.remoteJid || '');
-    const remoteJidAlt = String(m.key.remoteJidAlt || '');
-    const addrNormalized = remoteJid.endsWith('@lid') && remoteJidAlt.endsWith('@s.whatsapp.net');
-    const jid = addrNormalized ? remoteJidAlt : remoteJid;
+    const jid = m.key.remoteJid;
     if (!jid || jid === 'status@broadcast') return;
 
     // Keep URLs case-sensitive; normalize only the command name.
@@ -1575,7 +1514,7 @@ async function executeCommand(sock, m) {
     // Group messages identify the sender via participant; newer Baileys builds
     // may expose the phone-number JID as participantAlt when the primary is an LID.
     const senders = senderNumbers(m);
-    // LID-only senders: udmodz defaults to LID addressing, so the owner's
+    // LID-only senders: Elaina defaults to LID addressing, so the owner's
     // DM can arrive as @lid with no PN alt — then owner matching (PN-based)
     // fails and self mode silently drops every command. Resolve LID->PN
     // from the Signal store so both sessions recognise the owner again.
@@ -1620,7 +1559,7 @@ async function executeCommand(sock, m) {
         || senders.some(number => OWNERS.includes(number));
 
     if (trimmed.startsWith(prefix)) {
-        console.log(`${SESSION_LABEL} 📩 Command received: ${name || '(empty)'} | mode=${BOT_MODE} | owner=${isOwner} | plugin=${!!plugin}${addrNormalized ? ' | addr=lid>pn' : ''}`);
+        console.log(`${SESSION_LABEL} 📩 Command received: ${name || '(empty)'} | mode=${BOT_MODE} | owner=${isOwner} | plugin=${!!plugin}`);
     }
 
     const isGroupChat = jid.endsWith('@g.us');
@@ -1771,9 +1710,7 @@ async function handleCommand(sock, m) {
     } catch (error) {
         const message = String(error?.message || 'Unknown command error').slice(0, 240);
         console.log(`${SESSION_LABEL} ❌ Command handler failed:`, message);
-        const rawJid = m?.key?.remoteJid;
-        const altJid = m?.key?.remoteJidAlt;
-        const jid = (typeof rawJid === 'string' && rawJid.endsWith('@lid') && typeof altJid === 'string' && altJid.endsWith('@s.whatsapp.net')) ? altJid : rawJid;
+        const jid = m?.key?.remoteJid;
         if (jid && jid !== 'status@broadcast') {
             try { await sock.sendMessage(jid, { text: `⚠️ Command failed: ${message}\n\n${texts.footer}` }, { quoted: m }); } catch {}
         }
@@ -1839,10 +1776,10 @@ async function start() {
         console.log(`${SESSION_LABEL} 🔐 Session identity preflight approved.`);
     }
 
-    // Use udmodz 7.0.4's bundled WhatsApp Web version [2, 3000, 1057620564].
-    // Deliberately do NOT fetchLatestBaileysVersion(): a newer protocol
-    // version than the pinned library was built for can break
-    // pairing/signaling, and boot must not depend on a version endpoint.
+    // Use Elaina 1.4.7's bundled WhatsApp Web version. Deliberately do NOT
+    // fetchLatestBaileysVersion(): a newer protocol version than the pinned
+    // library was built for can break pairing/signaling, and boot must not
+    // depend on a version endpoint.
     // Never allow Baileys/libsignal to dump Signal SessionEntry ratchet objects.
     // A no-op logger is stricter than relying on the package's pino level handling.
     const logger = {
@@ -1851,8 +1788,8 @@ async function start() {
         child() { return this; },
     };
 
-    // Bounded media cache (the bot keeps its own; udmodz has no mediaCache
-    // config key). Map-compatible get/set with a hard entry cap.
+    // Bounded media cache (Elaina reads config.mediaCache; it does not put
+    // one on the socket). Map-compatible get/set with a hard entry cap.
     const mediaCacheStore = new Map();
     const mediaCache = {
         get: key => mediaCacheStore.get(key),
@@ -1868,11 +1805,10 @@ async function start() {
     const generation = ++socketGeneration;
     const sock = makeWASocket({
         logger,
+        mediaCache,
+        // AnchorGuard is a separate optional package; never enable it here.
+        AnchorGuard: false,
         getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
-        // Persistent retry counter: without it the retry limit resets on
-        // every reconnect and failed decrypts (edits, poll votes) can
-        // loop or stall on "Waiting for this message".
-        msgRetryCounterCache: msgRetryCounterStore,
         // Android-class identity: WhatsApp withholds view-once media from web-class devices (Nov 2026).
         browser: B.Browsers.android('Chrome'),
         keepAliveIntervalMs: 15000,
@@ -2016,10 +1952,9 @@ async function start() {
             console.log('BOT_STATE=whatsapp_connected');
             await applyPresence(sock);
             await saveSession();
-            // Send the connection card to this connected WhatsApp account's own inbox
-            // (the bot inbox) only — never to the owner numbers, per the owner's
-            // instruction. Keep the process-level guard so reconnects do not send
-            // duplicate cards.
+            // Send the connection card to this connected WhatsApp account's own inbox.
+            // Never route this notification to configured owner numbers.
+            // Keep the process-level guard so reconnects do not send duplicate cards.
             if (!connectNoticeSent) {
                 const rawSelfJid = sock.user?.id || sock.user?.jid || '';
                 const selfJid = String(rawSelfJid).replace(/:[0-9]+(?=@)/, '');
@@ -2037,29 +1972,16 @@ async function start() {
 ╰━━━━━━━━━━━━━━━━━━━━━━━━╯
 
        ▱ ▰ 𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬 ${config.botName} ▰ ▱`;
-                    // Send the connection card ONLY to this connected WhatsApp
-                    // account's own inbox (the bot inbox) — never to the owner
-                    // numbers. The owner asked for it this way: the connect
-                    // message goes to the bot connected number's inbox only.
-                    // Plain image + caption only: interactive buttons are
-                    // silently dropped by WhatsApp in the self-chat, so no
-                    // nativeFlow is attempted here at all.
-                    const sendConnectCard = async (targetJid) => {
-                        try {
-                            await sock.sendMessage(targetJid, {
-                                image: { url: CONNECT_IMAGE_URL },
-                                caption: connectCaption,
-                            });
-                        } catch (e) {
-                            console.log(`Connect notice (image) failed for ${targetJid}:`, e.message);
-                            await sock.sendMessage(targetJid, { text: connectCaption });
-                        }
-                    };
                     try {
-                        const targets = [selfJid];
-                        for (const target of targets) await sendConnectCard(target);
+                        await sock.sendMessage(selfJid, {
+                            image: { url: CONNECT_IMAGE_URL },
+                            caption: connectCaption,
+                            nativeFlow: [
+                                { text: '📋 Menu', id: `${prefix}menu` },
+                                { text: '💓 Alive', id: `${prefix}alive` },
+                            ],
+                        });
                         connectNoticeSent = true;
-                        console.log(`${SESSION_LABEL} ✅ Connect notice sent (${targets.length} destination${targets.length === 1 ? '' : 's'}).`);
                     } catch (e) {
                         console.log('Connect notice delivery failed:', e.message);
                     }

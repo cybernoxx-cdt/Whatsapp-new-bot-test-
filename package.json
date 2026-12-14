@@ -6,6 +6,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node multi-session.js",
+    "postinstall": "node scripts/patch-chat-theme.mjs",
     "syntax-check": "find . -path './node_modules' -prune -o -type f -name '*.js' -print0 | xargs -0 -n1 node --check",
     "security-check": "node scripts/security-check.mjs",
     "test": "node --test",
@@ -25,7 +26,7 @@
     "node": "22.x"
   },
   "dependencies": {
-    "@udmodz0/baileys": "7.0.4",
+    "@rexxhayanasi/elaina-baileys": "1.4.7",
     "@roamhq/wrtc": "^0.10.0",
     "express": "^4.19.2",
     "ffmpeg-static": "^5.2.0",
@@ -38,5 +39,8 @@
   },
   "devDependencies": {
     "eslint": "^9.0.0"
+  },
+  "overrides": {
+    "@rexxhayanasi/wangcap-id-bridge": "1.0.0"
   }
 }

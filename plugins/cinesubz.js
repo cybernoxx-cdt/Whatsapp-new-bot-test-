@@ -142,7 +142,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
 
   let sent;
   // Combined single message: poster as the interactive header, `text` as the
-  // caption body, selector as nativeFlow. Installed udmodz 7.0.4
+  // caption body, selector as nativeFlow. Installed Elaina 1.4.7
   // (src/Utils/messages.js, generateWAMessageContent): the nativeFlow branch
   // builds the header from the prepared image ONLY when the payload has
   // `caption` and NO `text` — a `text` field would drop the header. The

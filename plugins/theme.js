@@ -1,5 +1,5 @@
 // .theme — Zero MD WhatsApp chat theme manager
-// udmodz Baileys: nativeFlow selection menus + CHAT_THEME_SETTING via lib/chat-theme.js.
+// Elaina Baileys: nativeFlow selection menus + CHAT_THEME_SETTING via lib/chat-theme.js.
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';

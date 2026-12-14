@@ -2,7 +2,7 @@
 // 🖼️ FULL PROFILE PICTURE (No Crop, Dominant Background)
 // =================================================
 import sharp from 'sharp';
-import * as B from '@udmodz0/baileys';
+import * as B from '@rexxhayanasi/elaina-baileys';
 
 const downloadContentFromMessage =
     B.downloadContentFromMessage ||
