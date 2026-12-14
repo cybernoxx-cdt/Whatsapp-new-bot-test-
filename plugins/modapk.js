@@ -1,4 +1,4 @@
-import { createCatalogPlugin } from './_catalog.js';
+import { createCatalogPlugin } from '../lib/catalog-plugin.js';
 export default createCatalogPlugin({
   name: 'modapk',
   aliases: ['apkmod', 'apksearch', 'modapps'],

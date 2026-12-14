@@ -1,6 +1,6 @@
 // .info — detailed bot / server information
 import os from 'os';
-import { formatUptime, formatBytes } from './_utils.js';
+import { formatUptime, formatBytes } from '../lib/plugin-utils.js';
 
 export default {
     name: 'info',

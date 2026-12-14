@@ -1,5 +1,5 @@
 // .alive — premium Zero MD status card with native actions and audio.
-import { formatUptime } from './_utils.js';
+import { formatUptime } from '../lib/plugin-utils.js';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 

@@ -1,5 +1,5 @@
 import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
-import { saveLatestCallMedia } from '../media-store.js';
+import { saveLatestCallMedia } from '../lib/media-store.js';
 
 function unwrap(message) {
   let current = message || {};

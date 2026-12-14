@@ -1,6 +1,6 @@
 // .runtime — how long the bot has been running
 
-import { formatUptime } from './_utils.js';
+import { formatUptime } from '../lib/plugin-utils.js';
 
 export default {
     name: 'runtime',

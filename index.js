@@ -18,9 +18,9 @@ import { unwrapMessage } from './lib/unwrap.js';
 import { downloadToFile } from './lib/download.js';
 import { MAX_PCM_CACHE_ENTRIES, MAX_FILE_CACHE_ENTRIES, MSG_CACHE_MAX, PRE_DECODE_DEADLINE_MS, VOIP_SLOT_TIMEOUT_MS } from './lib/constants.js';
 import { validateMediaFile } from './security.js';
-import { getLatestCallMedia } from './media-store.js';
+import { getLatestCallMedia } from './lib/media-store.js';
 import { sendMenuMedia } from './lib/menu-media.js';
-import { prepare as prepareConverted, setBinaries, cleanCache } from './media-convert.js';
+import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/media-convert.js';
 import { getReconnectDelay } from './lib/reconnect-policy.js';
 import { createVoipAdapter } from './lib/elaina-voip.js';
 
