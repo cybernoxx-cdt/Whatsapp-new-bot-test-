@@ -1566,6 +1566,22 @@ async function executeCommand(sock, m) {
             if (num === undefined) {
                 const pn = await sock.signalRepository?.lidMapping?.getPNForLID?.(lid);
                 num = clean(String(pn || '').split('@')[0].split(':')[0]) || null;
+                // Verify the mapping round-trips: a stale/corrupt LID store
+                // can resolve a stranger's LID to the owner's (or the bot's)
+                // number, which would grant owner status to a non-owner in
+                // Private mode. Only distrust on a POSITIVE mismatch — if
+                // the reverse lookup has no mapping at all, keep the
+                // forward resolution so the owner's LID-only DM still works.
+                if (num && pn) {
+                    try {
+                        const back = await sock.signalRepository?.lidMapping?.getLIDForPN?.(pn);
+                        if (back) {
+                            const backUser = clean(String(back).split('@')[0].split(':')[0]);
+                            const lidUser = clean(String(lid).split('@')[0].split(':')[0]);
+                            if (backUser && backUser !== lidUser) num = null;
+                        }
+                    } catch {}
+                }
                 if (LID_PN_CACHE.size > 5000) LID_PN_CACHE.clear();
                 LID_PN_CACHE.set(lid, num);
             }
@@ -1595,11 +1611,19 @@ async function executeCommand(sock, m) {
         || ownJids.has(alternateChatJid)
         || (!!chatJid && ownNumbers.has(clean(chatJid.split('@')[0])));
 
-    const isOwner = m.key?.fromMe === true || isBotSelfChat
-        || senders.some(number => OWNERS.includes(number));
+    // Owner reason is logged with every command: a non-owner must never
+    // show owner=true in Private mode, so the decision has to be auditable
+    // (fromMe / selfChat / ownerNumber / none) instead of a bare boolean.
+    const ownerMatch = senders.find(number => OWNERS.includes(number));
+    const ownerReason = m.key?.fromMe === true ? 'fromMe'
+        : isBotSelfChat ? 'selfChat'
+        : ownerMatch ? 'ownerNumber'
+        : 'none';
+    const isOwner = ownerReason !== 'none';
 
     if (trimmed.startsWith(prefix)) {
-        console.log(`${SESSION_LABEL} 📩 Command received: ${name || '(empty)'} | mode=${BOT_MODE} | owner=${isOwner} | plugin=${!!plugin}`);
+        const maskNum = (n) => { const s = String(n || ''); return s.length > 4 ? s.slice(0, 2) + '…' + s.slice(-2) : s; };
+        console.log(`${SESSION_LABEL} 📩 Command received: ${name || '(empty)'} | mode=${BOT_MODE} | owner=${isOwner} (${ownerReason}) | sender=${senders.map(maskNum).join(',') || '?'} | plugin=${!!plugin}`);
     }
 
     const isGroupChat = jid.endsWith('@g.us');
