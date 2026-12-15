@@ -1,4 +1,14 @@
 // .alive — premium Zero MD status card with native actions and audio.
+//
+// FAST BY DESIGN: the Alive image and voice note are STATIC assets (same
+// URLs every time), so they are fetched + converted ONCE and cached in
+// memory for the life of the process. The first `.alive` warms the cache
+// (image + audio fetched in PARALLEL, audio converted once); every call
+// after that sends the card + voice note straight from memory — no
+// re-download, no re-convert, no waiting. A failed fetch is never cached,
+// so the next call retries it. The card still falls back to text if the
+// image is unavailable, and the voice note is still optional (its failure
+// never cancels the card).
 import { formatUptime } from '../lib/plugin-utils.js';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
@@ -7,6 +17,14 @@ const ALIVE_IMAGE_URL = 'https://pomf2.lain.la/f/z1cjo9x8.jpg';
 const ALIVE_AUDIO_URL = 'https://pomf2.lain.la/f/hn8lbzok.mp3';
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 18 * 1024 * 1024;
+
+// In-memory cache for the static assets. The image is the card header,
+// the voice is the pre-converted OGG voice note (converted once, not on
+// every call). `warmupPromise` dedupes concurrent first calls so only
+// one download + one ffmpeg conversion ever happens.
+let cachedImage = null;
+let cachedVoice = null;
+let warmupPromise = null;
 
 async function convertToVoiceNote(input) {
     if (!ffmpegPath) throw new Error('FFmpeg binary is unavailable');
@@ -65,6 +83,31 @@ async function downloadAsset(url, maxBytes) {
     return data;
 }
 
+// Fetch + convert both static assets in parallel, once. Only successes
+// are cached; a failure leaves that slot empty so the next call retries.
+async function warmupAssets() {
+    if (cachedImage && cachedVoice) return;
+    if (!warmupPromise) {
+        warmupPromise = (async () => {
+            const [imageResult, audioResult] = await Promise.allSettled([
+                cachedImage ? null : downloadAsset(ALIVE_IMAGE_URL, MAX_IMAGE_BYTES),
+                cachedVoice ? null : downloadAsset(ALIVE_AUDIO_URL, MAX_AUDIO_BYTES).then(convertToVoiceNote),
+            ]);
+            if (imageResult.status === 'fulfilled' && imageResult.value) {
+                cachedImage = imageResult.value;
+            } else if (imageResult.status === 'rejected') {
+                console.warn('[ALIVE IMAGE] Download failed:', imageResult.reason?.message || imageResult.reason);
+            }
+            if (audioResult.status === 'fulfilled' && audioResult.value) {
+                cachedVoice = audioResult.value;
+            } else if (audioResult.status === 'rejected') {
+                console.warn('[ALIVE AUDIO] Download/convert failed:', audioResult.reason?.message || audioResult.reason);
+            }
+        })().finally(() => { warmupPromise = null; });
+    }
+    await warmupPromise;
+}
+
 export default {
     name: 'alive',
     aliases: ['online', 'bot'],
@@ -97,15 +140,13 @@ export default {
             { text: '📜 Command Menu', id: `${prefix}menu` },
         ];
 
-        let image;
-        try {
-            image = await downloadAsset(ALIVE_IMAGE_URL, MAX_IMAGE_BYTES);
-        } catch (error) {
-            console.warn('[ALIVE IMAGE] Download failed:', error?.message || error);
-        }
+        // Warm the cache (first call only; later calls return instantly).
+        // Image + audio are fetched in parallel, so the cold call costs
+        // max(image, audio + convert) instead of the sum of both.
+        await warmupAssets();
 
         const card = {
-            ...(image ? { image, caption } : { text: caption }),
+            ...(cachedImage ? { image: cachedImage, caption } : { text: caption }),
             nativeFlow,
         };
         try {
@@ -118,17 +159,19 @@ export default {
             }, { quoted: m });
         }
 
-        // Audio is an optional second message: its failure must not cancel the Alive card.
-        try {
-            const sourceAudio = await downloadAsset(ALIVE_AUDIO_URL, MAX_AUDIO_BYTES);
-            const audio = await convertToVoiceNote(sourceAudio);
-            await sock.sendMessage(jid, {
-                audio,
-                mimetype: 'audio/ogg; codecs=opus',
-                ptt: true,
-            }, { quoted: m });
-        } catch (error) {
-            console.warn('[ALIVE AUDIO] Download/send failed:', error?.message || error);
+        // Voice note is an optional second message, sent from the cached
+        // pre-converted OGG — no download, no ffmpeg, no waiting.
+        // Its failure must not cancel the Alive card (already sent).
+        if (cachedVoice) {
+            try {
+                await sock.sendMessage(jid, {
+                    audio: cachedVoice,
+                    mimetype: 'audio/ogg; codecs=opus',
+                    ptt: true,
+                }, { quoted: m });
+            } catch (error) {
+                console.warn('[ALIVE AUDIO] Send failed:', error?.message || error);
+            }
         }
     },
 };
