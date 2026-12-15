@@ -454,6 +454,9 @@ const dbOn = () => mongoose.connection.readyState === 1;
 let CALL_ON = config.autoCallDefault;
 let ALWAYS_OFFLINE = true;
 const ALWAYS_OFFLINE_KEY = `alwaysOffline:${SESSION_KEY}`;
+// Last time the offline presence was re-asserted (throttle for the
+// per-message hook below — one assert per 30s, not one per message).
+let lastOfflineAssertAt = 0;
 // Bot mode is stored per session in MongoDB (one mode per connected
 // number), the same way Always Offline is keyed. Default is Private.
 const BOT_MODE_KEY = `botMode:${SESSION_KEY}`;
@@ -509,11 +512,14 @@ async function loadSettings() {
     console.log('📞 Auto call:', CALL_ON ? 'ON' : 'OFF');
 }
 
-// Presence that actually shows a last-seen time when offline:
-// - privacy last seen = all, online = match_last_seen, otherwise WhatsApp
-//   hides both the online state and the last-seen time from everyone.
-// - sendPresenceUpdate silently does nothing when creds.me.name is empty
-//   (fresh pairing), so fall back to a raw presence node in that case.
+// Presence, SHAVIYA-XMD style: presence updates ONLY — no account
+// privacy change. The old code also called updateLastSeenPrivacy('all')
+// and updateOnlinePrivacy('match_last_seen') on every connect, which
+// flipped the account's last-seen / online privacy one by one. Those
+// calls are gone: the account's privacy settings stay exactly as set on
+// the phone. Only the presence stanza ('unavailable' / 'available') is
+// sent. sendPresenceUpdate silently does nothing when creds.me.name is
+// empty (fresh pairing), so fall back to a raw presence node then.
 async function sendPresence(sock, type) {
     if (sock.user?.name) return sock.sendPresenceUpdate(type);
     return sock.sendNode({ tag: 'presence', attrs: { name: 'Zero MD', type } });
@@ -521,16 +527,8 @@ async function sendPresence(sock, type) {
 
 async function applyPresence(sock) {
     if (!sock) return;
-    if (presencePulseTimer) { clearTimeout(presencePulseTimer); presencePulseTimer = null; }
     try {
-        if (ALWAYS_OFFLINE) {
-            await sock.updateLastSeenPrivacy('all').catch(() => {});
-            await sock.updateOnlinePrivacy('match_last_seen').catch(() => {});
-            await sendPresence(sock, 'unavailable');
-        } else {
-            await sock.updateOnlinePrivacy('all').catch(() => {});
-            await sendPresence(sock, 'available');
-        }
+        await sendPresence(sock, ALWAYS_OFFLINE ? 'unavailable' : 'available');
     } catch (e) {
         console.log('Presence update failed:', e?.message || e);
     }
@@ -965,19 +963,6 @@ let VOIP = null;                // current Elaina VoIP adapter (set after connec
 let voipInitPromise = null;     // resolves only after the Elaina VoIP client connects
 let manualDialing = 0;          // ignore .vcall / .acall calls in the auto-handler
 let dialStartQueue = Promise.resolve(); // serialize call-slot checks so parallel targets cannot race
-let presencePulseTimer = null;
-function pulseOnlinePresence(sock) {
-    // Always Offline is persisted per SESSION_KEY and suppresses all online pulses.
-    if (ALWAYS_OFFLINE) return;
-    // Show online only briefly after this bot receives a message; otherwise appear unavailable.
-    if (presencePulseTimer) clearTimeout(presencePulseTimer);
-    void sendPresence(sock, 'available').catch(() => {});
-    presencePulseTimer = setTimeout(() => {
-        if (ACTIVE_SOCKET === sock) void sendPresence(sock, 'unavailable').catch(() => {});
-        presencePulseTimer = null;
-    }, 15000);
-    presencePulseTimer.unref?.();
-}
 
 function getActiveVoipCalls(voip) {
     // Elaina keeps exactly one active call per linked device.
@@ -1948,7 +1933,17 @@ async function start() {
                 continue;
             }
             if (m.key?.fromMe !== true && m.key?.remoteJid && m.key.remoteJid !== 'status@broadcast') {
-                pulseOnlinePresence(sock);
+                // Always Offline (SHAVIYA-XMD style): re-assert
+                // 'unavailable' on every incoming message so the bot
+                // never flips to online while active. No online pulse,
+                // no privacy change. Throttled to one assert per 30s so
+                // a busy group does not spam presence stanzas. (Elaina
+                // ignores the JID for 'unavailable'/'available' — the
+                // assert is global, which is what we want.)
+                if (ALWAYS_OFFLINE && Date.now() - lastOfflineAssertAt > 30000) {
+                    lastOfflineAssertAt = Date.now();
+                    void sendPresence(sock, 'unavailable').catch(() => {});
+                }
             }
             if (m.key?.remoteJid === 'status@broadcast') {
                 cacheStatus(m);
