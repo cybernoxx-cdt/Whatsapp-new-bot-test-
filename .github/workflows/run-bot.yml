@@ -123,6 +123,9 @@ jobs:
           SESSION_KEY: ${{ secrets.SESSION_KEY }}
           SESSION_ENCRYPTION_KEY: ${{ secrets.SESSION_ENCRYPTION_KEY }}
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          MEGA_EMAIL: ${{ secrets.MEGA_EMAIL }}
+          MEGA_PASSWORD: ${{ secrets.MEGA_PASSWORD }}
+          PAIR_CLEANUP_SECRET: ${{ secrets.PAIR_CLEANUP_SECRET }}
           # Pass both names for compatibility with older plugins.
           MOCHI_API_KEY: ${{ secrets.MOCHI_API_KEY || secrets.DNUZ_API_KEY }}
           DNUZ_API_KEY: ${{ secrets.DNUZ_API_KEY || secrets.MOCHI_API_KEY }}
