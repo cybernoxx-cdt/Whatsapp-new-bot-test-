@@ -52,6 +52,16 @@ export function parseTelegramUrl(value) {
   if (host !== 't.me' && host !== 'telegram.me') return null;
   const parts = u.pathname.split('/').filter(Boolean);
   if (parts.length < 2) return null;
+  // Private channel/group links look like t.me/c/<chatId>/<postId> — the
+  // `c/` segment means there is no public username, so the download
+  // service (anonymous, public pages only) cannot read the post. Accept
+  // the format so it is not rejected as an "invalid link", and flag it so
+  // run() can explain that instead of calling the API and failing.
+  if (parts[0] === 'c') {
+    if (parts.length < 3) return null;
+    if (!/^\d+$/.test(parts[1]) || !/^\d+$/.test(parts[2])) return null;
+    return { channel: 'c/' + parts[1], postId: parts[2], url: 'https://t.me/c/' + parts[1] + '/' + parts[2], private: true };
+  }
   const channel = parts[0];
   const postId = parts[1];
   if (!/^[A-Za-z0-9_]{3,}$/.test(channel)) return null;
@@ -200,9 +210,14 @@ export default {
   async run(ctx) {
     const input = clean(ctx.text, 240);
     if (!input) return ctx.reply(helpText(ctx));
-    if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
     const post = parseTelegramUrl(input);
     if (!post) return ctx.reply('❌ Please provide a valid Telegram post link.\n\n' + helpText(ctx));
+    if (post.private) {
+      return ctx.reply('🔒 *Private Telegram post*\n\nThis link is from a private channel/group (`t.me/c/…`). The download service can only read *public* Telegram posts, so this file cannot be fetched.\n\nUse a public channel link instead, like `https://t.me/dinkamovieslk/198`.');
+    }
+    // A private link needs no API key, so it is answered above. Only a
+    // public link reaches the API, so the key is checked here.
+    if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
     try {
       await react(ctx, '⏳');
       const result = await apiDl(post.url);

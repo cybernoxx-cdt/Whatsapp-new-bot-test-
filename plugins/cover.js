@@ -24,6 +24,11 @@ import { spawn } from 'node:child_process';
 const COVER_WIDTH = 1920;
 const COVER_HEIGHT = 1080;
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
+// Cover photo is a WhatsApp Business feature. Elaina 1.4.7 has no
+// getBusinessProfile to check up front, so a non-Business account is only
+// found out when the w:biz IQ is rejected — show this clean message then,
+// instead of the raw server error.
+const BUSINESS_ONLY_MSG = '💼 *This feature is only for Business WhatsApp*\n\nCover photo is a WhatsApp Business feature. Switch this number to a Business account to use `.cover`.';
 
 function unwrap(message) {
   let current = message || {};
@@ -127,7 +132,7 @@ export default {
         return;
       } catch (error) {
         await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
-        return reply('❌ *Cover remove failed:* ' + String(error?.message || error).slice(0, 240));
+        return reply(BUSINESS_ONLY_MSG);
       }
     }
     const context = getContext(m?.message);
@@ -137,7 +142,18 @@ export default {
       await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
       const buffer = await download(media.node, media.downloadType || media.type);
       const cover = await makeCoverImage(buffer);
-      const fbid = await sock.updateCoverPhoto(cover);
+      let fbid;
+      try {
+        fbid = await sock.updateCoverPhoto(cover);
+      } catch (error) {
+        // updateCoverPhoto is a w:biz IQ — WhatsApp rejects it when the
+        // connected account is not a Business account. Media download and
+        // padding already succeeded, so this failure is the account, not
+        // the photo: show the clean Business-only message, not the raw
+        // server error.
+        await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
+        return reply(BUSINESS_ONLY_MSG);
+      }
       console.log('[COVER] Cover updated, fbid:', fbid);
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
       return;
