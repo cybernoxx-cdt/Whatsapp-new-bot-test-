@@ -286,6 +286,14 @@ function getSession(ctx) {
 // pattern); button ids are self-describing (tiktok.js style), so a tap on
 // ANY card of a flow resolves its own item — no session is ever deleted
 // after a download, and busy is ALWAYS reset in a finally.
+// MULTI-SELECTION (the busy fix): a download must NOT block the whole
+// flow. `busy` is only for navigation (sending the next card, which is
+// fast). Downloads are tracked per-action in `inFlightDownloads` — only
+// the SAME download action is deduped, so the user can tap another
+// result/format/quality while one download is still running. Without
+// this, a slow video download held `busy` for minutes and every other
+// tap on the menu was silently swallowed (the "no response" bug).
+const inFlightDownloads = new Set(); // `${flowId}:${action}` currently downloading
 const menuFlows = new Map(); // chat key -> Map(flowId -> flow snapshot)
 let flowSequence = 0;
 function rememberMenuFlow(ctx, session) {
@@ -590,8 +598,43 @@ const ytPlugin = {
     }
     if (!s) return false;
     const action = match[2];
-    if (s.busy) return true;
     const key = getPluginSessionKey(ctx);
+
+    // DOWNLOAD actions — multi-selection: these run WITHOUT holding the
+    // flow `busy` flag, so the user can tap another result/format/quality
+    // while a download is still running. Only the SAME download action is
+    // deduped (inFlightDownloads); a different format or a different
+    // result starts its own download in parallel.
+    const dlAudio = action.match(/^dl:(\d+):audio:(voice|audio|document)$/);
+    const dlVideo = action.match(/^dl:(\d+):video:(360p|480p|720p|1080p):(video|document)$/);
+    if (dlAudio || dlVideo) {
+      const dlKey = flowId + ':' + action;
+      if (inFlightDownloads.has(dlKey)) {
+        await ctx.reply('⏳ *Already downloading this one…*\nPlease wait, it will arrive shortly.');
+        return true;
+      }
+      const m = dlAudio || dlVideo;
+      const item = itemFor(s, Number(m[1]));
+      if (!item) { await ctx.reply('❌ Invalid selection.'); return true; }
+      inFlightDownloads.add(dlKey);
+      try {
+        if (dlAudio) await deliver(ctx, { ...item, kind: 'audio' }, 'audio', m[2]);
+        else await deliver(ctx, { ...item, kind: 'video', quality: m[2] }, 'video', m[3]);
+      } catch (e) {
+        console.error('[YT DOWNLOAD]', e?.stack || e);
+        await react(ctx, '❌');
+        await ctx.reply('❌ *YouTube download failed*\n' + clean(e?.message || 'Unknown error', 220));
+      } finally {
+        inFlightDownloads.delete(dlKey);
+      }
+      return true;
+    }
+
+    // NAVIGATION actions (result / kind / options / menu / quality):
+    // hold the flow `busy` flag only while the next card is being sent
+    // (fast) — never across a download, so a download in flight does not
+    // swallow these taps.
+    if (s.busy) return true;
     updateMenuFlow(ctx, flowId, { busy: true });
     const current = getSession(ctx);
     if (current?.flowId === flowId) sessions.set(key, { ...current, busy: true, at: Date.now() });
@@ -615,15 +658,6 @@ const ytPlugin = {
         if (!item) { await ctx.reply('❌ Invalid selection.'); return true; }
         if (m[2] === 'audio') await songInfoCard(ctx, s, item, idx);
         else await videoInfoCard(ctx, s, item, idx);
-        return true;
-      }
-      m = action.match(/^dl:(\d+):audio:(voice|audio|document)$/);
-      if (m) {
-        const item = itemFor(s, Number(m[1]));
-        if (!item) { await ctx.reply('❌ Invalid selection.'); return true; }
-        // Session is deliberately NOT deleted after a download, so another
-        // format on the same card stays tappable.
-        await deliver(ctx, { ...item, kind: 'audio' }, 'audio', m[2]);
         return true;
       }
       m = action.match(/^dl:(\d+):video:(options|menu)$/);
@@ -650,13 +684,6 @@ const ytPlugin = {
           { id: 'dl:' + idx + ':video:' + quality + ':video', text: '▶️ Playable Video' },
           { id: 'dl:' + idx + ':video:' + quality + ':document', text: '📄 Video Document' }
         ]);
-        return true;
-      }
-      m = action.match(/^dl:(\d+):video:(360p|480p|720p|1080p):(video|document)$/);
-      if (m) {
-        const item = itemFor(s, Number(m[1]));
-        if (!item) { await ctx.reply('❌ Invalid selection.'); return true; }
-        await deliver(ctx, { ...item, kind: 'video', quality: m[2] }, 'video', m[3]);
         return true;
       }
       return false;
