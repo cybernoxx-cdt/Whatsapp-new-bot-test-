@@ -1,18 +1,23 @@
 // Zero MD — PupilVideo Sinhala dubbed movies: search carousel, details
-// card with quality buttons, URL-based MP4 document delivery.
+// card with quality buttons, VERIFIED local-file MP4 document delivery.
 //
 // `.pupil <movie name>` searches the PupilVideo catalogue (ShaggyTech
 // pupilvideo API), shows every result in a carousel, then a details
 // card with the download options as quality buttons. Tapping an option
-// delivers the movie exactly the way `.cz` delivers one: the file is
-// NEVER downloaded into the bot — the Drive Worker download URL is
-// passed straight to Baileys as `document: { url }` with
-// `mimetype: 'video/mp4'`, the movie poster as `jpegThumbnail`, and a
-// caption, so WhatsApp renders it as a playable video with the poster
-// as its thumbnail. The size limit is WhatsApp's own 2 GB document
-// limit, not the bot's 120 MB in-memory limit, so a 700 MB movie is
-// fine. The dl API is called at delivery time so the signed token in
-// the download URL is fresh.
+// delivers the movie through the Pupil-local verified delivery below:
+// the file is downloaded to disk FIRST (streaming, Range resume,
+// retries with a fresh signed URL) and VERIFIED (byte count against the
+// server-declared total, MP4/MKV magic) before WhatsApp ever sees it,
+// then uploaded from the local file — so a truncated download is
+// retried, never sent. The old URL-straight-to-Baileys path could
+// silently send a truncated file: Baileys trusts stream-end as
+// "complete" with no size check, and a Drive Worker that ends a chunked
+// response early produces exactly the "download stalls halfway, then
+// document no longer available" failure.
+// The size limit is WhatsApp's own 2 GB document limit, not the bot's
+// 120 MB in-memory limit, so a 700 MB movie is fine. The dl API is
+// called at delivery time so the signed token in the download URL is
+// fresh, and re-called for a fresh URL on every download retry.
 //
 // APIs (base https://free.shaggytech.online/api/proxy/v1/pupilvideo,
 // key from SHAGGY_API_KEY / SHAGGYTECH_API_KEY, same secret as .tdl):
@@ -39,8 +44,11 @@
 // so a tap on an old search carousel can never be mistaken for a
 // quality pick on the details card (and vice versa).
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
-import { sendCineSubzVideo, parseCineSubzSize } from '../lib/cinesubz-delivery.js';
 import { sendCarousel, carouselCard } from '../lib/carousel.js';
 
 const BASE = 'https://free.shaggytech.online/api/proxy/v1/pupilvideo';
@@ -421,6 +429,436 @@ async function sendDetailsCard(c, info, options) {
   return sent;
 }
 
+// --- verified large-file delivery (Pupil-local, no new files) -----------
+// WHY: the old path passed the Drive Worker URL straight to Baileys as
+// `document: { url }`. Baileys fetches it with `getHttpStream` (plain
+// fetch, NO timeout, NO size check) and encrypts it with
+// `encryptedStream`, which reads the stream to the end and trusts
+// stream-end as "the file is complete": it computes fileLength and the
+// SHA-256 of *whatever bytes arrived*, with no check against the server's
+// declared Content-Length. Verified live on Node 24: when an upstream
+// ends a chunked (no Content-Length) response cleanly after partial
+// data, undici raises NO error — the consumer sees a clean end with a
+// truncated file. (With a declared Content-Length, undici DOES raise,
+// so that case fails loudly.) A Drive Worker that cuts the stream early
+// — signed-token expiry (`t=<unix-ts>.<sig>`), worker timeout, network
+// drop — can therefore make Baileys encrypt, upload and SEND a truncated
+// movie as if it were complete. On the recipient's phone the download
+// then stalls part-way and WhatsApp reports the document as "no longer
+// available". This block removes that whole class: download to disk
+// first (streaming, never in RAM), RESUME with Range, RETRY with a
+// FRESH signed URL, VERIFY (byte count + video magic) before WhatsApp
+// ever sees it, upload from the local file, delete the temp file always.
+// A failure is an honest short error, never a corrupt send.
+// `.cz` is untouched — it still uses lib/cinesubz-delivery.js. This
+// block imports no sharp and no other repo helper, so the plugin stays
+// testable in a bare checkout with no node_modules.
+const DL_MAX_ATTEMPTS = 4;
+const DL_STALL_MS = 90 * 1000; // no data at all for this long = dead connection
+const DL_ATTEMPT_TIMEOUT_MS = 60 * 60 * 1000; // hard cap per attempt (a slow 763 MB fetch is fine)
+const DL_UPLOAD_ATTEMPTS = 3;
+const DL_SIZE_TEXT_TOLERANCE = 0.05; // ±5% when only the "763.5 MB" text is available (decimal vs binary units)
+const DL_DISK_MARGIN_BYTES = 256 * 1024 * 1024;
+const DL_MAX_THUMBNAIL_BYTES = 100 * 1024;
+
+const dlLog = (logger, level, message) => {
+  try {
+    if (typeof logger?.[level] === 'function') logger[level]('[PUPIL DELIVERY] ' + message);
+    else if (typeof logger === 'function') logger('[PUPIL DELIVERY] ' + message);
+    else console[level === 'error' ? 'error' : 'log']('[PUPIL DELIVERY] ' + message);
+  } catch {}
+};
+
+// Same units as the old parseCineSubzSize: MB/GB are decimal (1000-based),
+// MiB/GiB are binary (1024-based). "763.5 MB" = 763,500,000.
+export function parseSizeText(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  const text = String(value ?? '').trim();
+  if (!text) return 0;
+  const match = text.replace(/,/g, '').match(/(\d+(?:\.\d+)?)\s*(bytes?|b|kb|kib|mb|mib|gb|gib|tb|tib)?/i);
+  if (!match) return 0;
+  const amount = Number(match[1]);
+  const unit = (match[2] || 'bytes').toLowerCase();
+  const powers = { b: 1, byte: 1, bytes: 1, kb: 1000, kib: 1024, mb: 1000 ** 2, mib: 1024 ** 2, gb: 1000 ** 3, gib: 1024 ** 3, tb: 1000 ** 4, tib: 1024 ** 4 };
+  return amount * (powers[unit] || 1);
+}
+
+const dlFileSize = p => { try { return fs.statSync(p).size; } catch { return 0; } };
+const dlRemoveQuietly = p => { try { fs.rmSync(p, { force: true }); } catch {} };
+const dlRandomId = () => crypto.randomBytes(6).toString('hex');
+const dlIsAuthStatus = status => status === 401 || status === 403;
+const dlIsPermanentStatus = status => status === 404 || status === 410;
+
+function dlTotalFromContentRange(range) {
+  const m = String(range || '').match(/\/(\d+)\s*$/);
+  return m ? Number(m[1]) : 0;
+}
+function dlStartFromContentRange(range) {
+  const m = String(range || '').match(/^bytes\s+(\d+)-/i);
+  return m ? Number(m[1]) : NaN;
+}
+// Real video container, not an HTML error page: MP4 starts with a box
+// length then "ftyp", MKV starts with the EBML header 1A 45 DF A3.
+export function looksLikeVideo(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 8) return false;
+  if (buffer[4] === 0x66 && buffer[5] === 0x74 && buffer[6] === 0x79 && buffer[7] === 0x70) return true; // ftyp
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) return true; // EBML
+  return false;
+}
+
+function dlFreeDiskBytes(dir) {
+  try {
+    const s = fs.statfsSync(dir);
+    return Number(s.bavail) * Number(s.bsize);
+  } catch { return -1; } // unknown: do not block the download on the guard
+}
+
+// One HTTP attempt: stream `url` into partPath (resuming at `offset` when
+// the server honours Range), with a stall watchdog and a hard timeout.
+// Returns { bytes, serverTotal, resumed }. Throws on HTTP/network/stall/
+// timeout errors. The caller owns verification and retries.
+async function dlDownloadAttempt({ url, partPath, offset, maxBytes, stallMs, timeoutMs, knownTotal, logger }) {
+  const controller = new AbortController();
+  let stallTimer = null;
+  let totalTimer = null;
+  let abortReason = '';
+  const armStall = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      abortReason = 'stall';
+      try { controller.abort(); } catch {}
+    }, stallMs);
+    if (typeof stallTimer.unref === 'function') stallTimer.unref();
+  };
+  totalTimer = setTimeout(() => {
+    abortReason = 'timeout';
+    try { controller.abort(); } catch {}
+  }, timeoutMs);
+  if (typeof totalTimer.unref === 'function') totalTimer.unref();
+
+  try {
+    const headers = { 'User-Agent': 'Zero-MD/1.0', Accept: '*/*' };
+    if (offset > 0) headers.Range = 'bytes=' + offset + '-';
+    armStall();
+    const response = await fetch(url, {
+      redirect: 'follow',
+      headers,
+      signal: controller.signal
+    }).catch(error => {
+      if (abortReason === 'stall') throw Object.assign(new Error('download stalled (no data for ' + Math.round(stallMs / 1000) + 's)'), { code: 'STALL', retryable: true });
+      if (abortReason === 'timeout') throw Object.assign(new Error('download timed out after ' + Math.round(timeoutMs / 60000) + ' min'), { code: 'TIMEOUT', retryable: true });
+      throw Object.assign(new Error('download failed: ' + (error?.message || error)), { code: 'NETWORK', retryable: true });
+    });
+
+    if (dlIsAuthStatus(response.status)) {
+      try { await response.body?.cancel(); } catch {}
+      throw Object.assign(new Error('HTTP ' + response.status + ' — download link expired or denied'), { code: 'AUTH', retryable: true, auth: true });
+    }
+    if (dlIsPermanentStatus(response.status)) {
+      try { await response.body?.cancel(); } catch {}
+      throw Object.assign(new Error('HTTP ' + response.status + ' — media link was not found or has expired'), { code: 'NOT_FOUND', retryable: false, permanent: true });
+    }
+    if (response.status === 416 && offset > 0) {
+      const total = dlTotalFromContentRange(response.headers.get('content-range'));
+      try { await response.body?.cancel(); } catch {}
+      if (total > 0 && total === offset) return { bytes: offset, serverTotal: total, resumed: true, alreadyComplete: true };
+      throw Object.assign(new Error('HTTP 416 — cannot resume this download'), { code: 'RANGE', retryable: true });
+    }
+    if (response.status !== 200 && response.status !== 206) {
+      try { await response.body?.cancel(); } catch {}
+      throw Object.assign(new Error('HTTP ' + response.status), { code: 'HTTP_' + response.status, retryable: response.status >= 500 });
+    }
+
+    // A server that ignores Range returns 200: restart from 0 instead of
+    // appending the full file to an incomplete prefix.
+    let append = offset > 0 && response.status === 206;
+    let serverTotal = 0;
+    if (append) {
+      const range = response.headers.get('content-range') || '';
+      const start = dlStartFromContentRange(range);
+      serverTotal = dlTotalFromContentRange(range);
+      if (!Number.isFinite(start) || start !== offset) append = false;
+      // The file behind a refreshed signed URL must be the same file:
+      // a different total means the resume prefix is for another file.
+      if (append && knownTotal > 0 && serverTotal > 0 && serverTotal !== knownTotal) append = false;
+    }
+    if (!append) {
+      offset = 0;
+      serverTotal = Number(response.headers.get('content-length') || 0) || 0;
+    }
+    if (serverTotal > 0 && serverTotal > maxBytes) {
+      try { await response.body?.cancel(); } catch {}
+      throw Object.assign(new Error('file larger than the 2 GB WhatsApp limit'), { code: 'TOO_LARGE', retryable: false, permanent: true });
+    }
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) {
+      try { await response.body?.cancel(); } catch {}
+      throw Object.assign(new Error('host returned an HTML page instead of a media file'), { code: 'HTML', retryable: false, permanent: true });
+    }
+    if (!response.body) throw new Error('empty response body');
+
+    const out = fs.createWriteStream(partPath, { flags: append ? 'a' : 'w' });
+    let received = 0;
+    let firstChunk = null;
+    try {
+      const reader = response.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        armStall(); // data arrived: the connection is alive
+        if (!firstChunk && value?.length) firstChunk = Buffer.from(value.subarray(0, 8));
+        received += value.length;
+        if (offset + received > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw Object.assign(new Error('file larger than the 2 GB WhatsApp limit'), { code: 'TOO_LARGE', retryable: false, permanent: true });
+        }
+        if (!out.write(Buffer.from(value))) {
+          // Wait for drain, removing the error listener when it fires so
+          // repeated backpressure waits do not accumulate listeners.
+          await new Promise((resolve, reject) => {
+            const onError = err => { out.removeListener('drain', onDrain); reject(err); };
+            const onDrain = () => { out.removeListener('error', onError); resolve(); };
+            out.once('drain', onDrain);
+            out.once('error', onError);
+          });
+        }
+      }
+      await new Promise((resolve, reject) => {
+        out.once('error', reject);
+        out.end(resolve);
+      });
+    } catch (error) {
+      try { out.destroy(); } catch {}
+      if (error?.code === 'TOO_LARGE' || error?.permanent) dlRemoveQuietly(partPath);
+      if (error?.name === 'AbortError' || abortReason) {
+        if (abortReason === 'stall') throw Object.assign(new Error('download stalled (no data for ' + Math.round(stallMs / 1000) + 's)'), { code: 'STALL', retryable: true });
+        if (abortReason === 'timeout') throw Object.assign(new Error('download timed out after ' + Math.round(timeoutMs / 60000) + ' min'), { code: 'TIMEOUT', retryable: true });
+      }
+      throw error;
+    }
+    if (!received && !offset) throw Object.assign(new Error('empty response'), { code: 'EMPTY', retryable: true });
+    // The first bytes must be a real video container, not an error page
+    // that slipped past the content-type check.
+    if (offset === 0 && firstChunk && !looksLikeVideo(firstChunk)) {
+      dlRemoveQuietly(partPath);
+      throw Object.assign(new Error('downloaded file is not a video (bad magic bytes)'), { code: 'BAD_FORMAT', retryable: false, permanent: true });
+    }
+    return { bytes: offset + received, serverTotal, resumed: append };
+  } finally {
+    if (stallTimer) clearTimeout(stallTimer);
+    if (totalTimer) clearTimeout(totalTimer);
+  }
+}
+
+// Download `url` to a temp file and VERIFY it before returning.
+// Verification order: (1) server-declared total (Content-Length /
+// Content-Range) — exact byte match required; (2) the caller's
+// expectedBytes (from the dl size text, e.g. "763.5 MB") — within ±5%,
+// for servers that stream chunked with no declared total; (3) if neither
+// is available the file is UNVERIFIABLE and is never sent.
+// Retries resume with Range; on auth errors (401/403) and on a size
+// mismatch the next attempt uses a FRESH signed URL from getFreshUrl()
+// (the old token may have expired mid-download).
+// Returns { ok, filePath, bytes, verifiedBy, attempts, reason, error }.
+// On ok:false the partial temp file is removed. On ok:true the caller
+// owns filePath and must delete it after the upload.
+export async function downloadVerifiedFile({
+  url, expectedBytes = 0, maxBytes = MAX_WHATSAPP_FILE_BYTES,
+  getFreshUrl = null, logger = null, tmpDir = os.tmpdir(),
+  stallMs = DL_STALL_MS, timeoutMs = DL_ATTEMPT_TIMEOUT_MS,
+  maxAttempts = DL_MAX_ATTEMPTS
+} = {}) {
+  if (!url || typeof url !== 'string') return { ok: false, bytes: 0, attempts: 0, reason: 'no-url', error: new Error('no download URL') };
+  const id = dlRandomId();
+  const finalPath = path.join(tmpDir, 'pupil-' + id + '.mp4');
+  const partPath = finalPath + '.part';
+  let currentUrl = url;
+  // Server-declared total only (exact). The size text ("763.5 MB") is
+  // approximate (rounded, decimal vs binary) and must NOT be used for
+  // the exact resume-consistency check — it would defeat every resume.
+  let knownTotal = 0;
+  let lastError = null;
+  let attempts = 0;
+  let downloadedBytes = 0;
+  let verifiedBy = '';
+
+  // Disk guard: fail fast instead of filling the runner's disk mid-movie.
+  const need = (expectedBytes > 0 ? expectedBytes : 1024 * 1024 * 1024) + DL_DISK_MARGIN_BYTES;
+  const free = dlFreeDiskBytes(tmpDir);
+  if (free >= 0 && free < need) {
+    const msg = 'not enough free disk space to download this movie (' + Math.round(free / 1048576) + ' MB free, need ~' + Math.round(need / 1048576) + ' MB)';
+    dlLog(logger, 'error', msg);
+    return { ok: false, bytes: 0, attempts: 0, reason: 'no-space', error: new Error(msg) };
+  }
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    attempts = attempt;
+    const offset = dlFileSize(partPath);
+    try {
+      const result = await dlDownloadAttempt({
+        url: currentUrl, partPath, offset, maxBytes, stallMs, timeoutMs, knownTotal, logger
+      });
+      downloadedBytes = result.bytes;
+      if (result.serverTotal > 0) knownTotal = result.serverTotal;
+      // --- verification ---
+      if (result.serverTotal > 0) {
+        if (downloadedBytes === result.serverTotal) { verifiedBy = 'server'; break; }
+        lastError = new Error('incomplete download: got ' + downloadedBytes + ' of ' + result.serverTotal + ' bytes');
+        dlLog(logger, 'warn', 'attempt ' + attempt + ': ' + lastError.message + ' — retrying');
+        if (downloadedBytes > result.serverTotal) dlRemoveQuietly(partPath);
+      } else if (expectedBytes > 0) {
+        const diff = Math.abs(downloadedBytes - expectedBytes) / expectedBytes;
+        if (diff <= DL_SIZE_TEXT_TOLERANCE) { verifiedBy = 'size-text'; break; }
+        lastError = new Error('incomplete download: got ' + downloadedBytes + ' bytes, expected ~' + expectedBytes + ' bytes');
+        dlLog(logger, 'warn', 'attempt ' + attempt + ': ' + lastError.message + ' — retrying');
+      } else {
+        lastError = new Error('could not verify the download: server gave no file size');
+        dlLog(logger, 'error', lastError.message);
+        break;
+      }
+    } catch (error) {
+      lastError = error;
+      dlLog(logger, 'warn', 'attempt ' + attempt + ' failed: ' + (error?.message || error));
+      if (error?.permanent || error?.code === 'TOO_LARGE') break;
+      if (error?.code === 'BAD_FORMAT' || error?.code === 'HTML') break;
+    }
+    if (attempt >= maxAttempts) break;
+    // Next attempt with a fresh signed URL: the old token may have
+    // expired (401/403, or a mid-download cut). Refreshing is cheap and
+    // always safe — the /dl call is re-run for the same movie/option.
+    if (typeof getFreshUrl === 'function') {
+      try {
+        const fresh = await getFreshUrl();
+        if (fresh && typeof fresh === 'string' && fresh !== currentUrl) {
+          dlLog(logger, 'log', 'attempt ' + (attempt + 1) + ': using a fresh download URL');
+          currentUrl = fresh;
+        }
+      } catch (error) {
+        dlLog(logger, 'warn', 'could not refresh the download URL: ' + (error?.message || error));
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.min(2000 * attempt, 8000)));
+  }
+
+  if (!verifiedBy) {
+    dlRemoveQuietly(partPath);
+    dlRemoveQuietly(finalPath);
+    const reason = lastError?.code === 'TOO_LARGE' ? 'too-large'
+      : lastError?.code === 'NOT_FOUND' ? 'not-found'
+      : lastError?.code === 'AUTH' ? 'token-expired'
+      : lastError?.code === 'BAD_FORMAT' || lastError?.code === 'HTML' ? 'bad-format'
+      : /could not verify/.test(lastError?.message || '') ? 'unverifiable'
+      : /incomplete download/.test(lastError?.message || '') ? 'size-mismatch'
+      : 'download-failed';
+    return { ok: false, bytes: downloadedBytes, attempts, reason, error: lastError };
+  }
+  try { fs.renameSync(partPath, finalPath); } catch (error) {
+    return { ok: false, bytes: downloadedBytes, attempts, reason: 'download-failed', error };
+  }
+  // Final guard: the file on disk must be exactly what was verified.
+  const onDisk = dlFileSize(finalPath);
+  if (onDisk !== downloadedBytes || onDisk <= 0) {
+    dlRemoveQuietly(finalPath);
+    return { ok: false, bytes: downloadedBytes, attempts, reason: 'size-mismatch', error: new Error('verified size ' + downloadedBytes + ' but file on disk is ' + onDisk) };
+  }
+  dlLog(logger, 'log', 'downloaded ' + downloadedBytes + ' bytes, verified by ' + verifiedBy + ' (' + attempts + ' attempt' + (attempts > 1 ? 's' : '') + ')');
+  return { ok: true, filePath: finalPath, bytes: downloadedBytes, verifiedBy, attempts };
+}
+
+// Poster as jpegThumbnail WITHOUT sharp (the old lib helper needs it):
+// only a real JPEG under the cap is used; anything else is skipped (the
+// message still sends fine).
+async function dlFetchPosterThumbnail(posterUrl, logger) {
+  if (!posterUrl || typeof posterUrl !== 'string') return undefined;
+  try {
+    const u = new URL(posterUrl);
+    if (u.protocol !== 'https:') return undefined;
+    const response = await fetch(u, {
+      headers: { Accept: 'image/jpeg,image/*' },
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) return undefined;
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.startsWith('image/jpeg')) return undefined;
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (!buffer.length || buffer.length > DL_MAX_THUMBNAIL_BYTES) return undefined;
+    return buffer;
+  } catch (error) {
+    dlLog(logger, 'warn', 'poster thumbnail skipped: ' + (error?.message || error));
+    return undefined;
+  }
+}
+
+// Upload an already-verified local file to WhatsApp, streamed from disk
+// (never loaded into memory). A transient upload failure is retried from
+// the same local file — no re-download needed.
+// Returns { sent, bytes, attempts, reason, error }.
+export async function uploadVerifiedFile({
+  sock, jid, quoted = null, filePath, fileName, caption,
+  posterUrl = '', logger = null, maxAttempts = DL_UPLOAD_ATTEMPTS
+} = {}) {
+  const fileSizeBytes = dlFileSize(filePath);
+  if (fileSizeBytes <= 0) return { sent: false, bytes: 0, attempts: 0, reason: 'empty-file', error: new Error('local file is empty or missing') };
+  if (fileSizeBytes > MAX_WHATSAPP_FILE_BYTES) return { sent: false, bytes: fileSizeBytes, attempts: 0, reason: 'too-large', error: new Error('file is over WhatsApp’s 2 GB upload limit') };
+  const jpegThumbnail = await dlFetchPosterThumbnail(posterUrl, logger);
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const sent = await sock.sendMessage(jid, {
+        document: { stream: fs.createReadStream(filePath) },
+        mimetype: 'video/mp4',
+        fileName,
+        ...(jpegThumbnail ? { jpegThumbnail } : {}),
+        caption
+      }, quoted ? { quoted } : undefined);
+      if (sent) {
+        dlLog(logger, 'log', 'uploaded ' + fileSizeBytes + ' bytes to WhatsApp (attempt ' + attempt + ')');
+        return { sent: true, bytes: fileSizeBytes, attempts: attempt };
+      }
+      lastError = new Error('sendMessage returned no message');
+    } catch (error) {
+      lastError = error;
+      dlLog(logger, 'warn', 'upload attempt ' + attempt + ' failed: ' + (error?.message || error));
+    }
+    if (attempt < maxAttempts) await new Promise(resolve => setTimeout(resolve, 2000 * attempt));
+  }
+  return { sent: false, bytes: fileSizeBytes, attempts: maxAttempts, reason: 'upload-failed', error: lastError };
+}
+
+// Full Pupil delivery: verified download, then upload from the local
+// file. The temp file is deleted afterwards — on success AND on failure.
+// Returns { sent, bytes, verifiedBy, attempts, uploadAttempts, reason, error }.
+export async function sendPupilVideo({
+  sock, jid, quoted = null, downloadUrl, expectedSizeText = '',
+  fileName, caption, posterUrl = '', getFreshUrl = null, logger = null,
+  downloadOptions = {}, uploadOptions = {}
+} = {}) {
+  const expectedBytes = parseSizeText(expectedSizeText);
+  if (expectedBytes > MAX_WHATSAPP_FILE_BYTES) {
+    return { sent: false, bytes: expectedBytes, attempts: 0, reason: 'too-large', error: new Error('file is over WhatsApp’s 2 GB upload limit') };
+  }
+  const dl = await downloadVerifiedFile({
+    url: downloadUrl, expectedBytes, getFreshUrl, logger, ...downloadOptions
+  });
+  if (!dl.ok) {
+    dlLog(logger, 'error', 'delivery failed at download: ' + dl.reason + ' — ' + (dl.error?.message || ''));
+    return { sent: false, bytes: dl.bytes, attempts: dl.attempts, reason: dl.reason, error: dl.error };
+  }
+  try {
+    const up = await uploadVerifiedFile({
+      sock, jid, quoted, filePath: dl.filePath, fileName, caption, posterUrl, logger, ...uploadOptions
+    });
+    if (!up.sent) {
+      dlLog(logger, 'error', 'delivery failed at upload: ' + up.reason + ' — ' + (up.error?.message || ''));
+      return { sent: false, bytes: dl.bytes, attempts: dl.attempts, uploadAttempts: up.attempts, reason: up.reason, error: up.error };
+    }
+    return { sent: true, bytes: dl.bytes, verifiedBy: dl.verifiedBy, attempts: dl.attempts, uploadAttempts: up.attempts };
+  } finally {
+    dlRemoveQuietly(dl.filePath);
+    dlRemoveQuietly(dl.filePath + '.part');
+  }
+}
+
 // --- delivery --------------------------------------------------------------
 function cleanFileName(name, fallback = 'PupilVideo Movie.mp4') {
   const base = String(name || '').split('/').pop().replace(/[\u0000-\u001f\u007f]/g, '').trim() || fallback;
@@ -446,7 +884,7 @@ async function deliverOption(c, session, option) {
     return say(c, '*📺 Telegram option*\n\nThis option is a Telegram post, not a direct file. Open it in Telegram to download the movie:\n' + downloadUrl + '\n\n*✦ Zero MD*');
   }
   const sizeText = option.size || chosen?.size || dl.size || '';
-  const sizeBytes = parseCineSubzSize(sizeText);
+  const sizeBytes = parseSizeText(sizeText);
   if (sizeBytes > MAX_WHATSAPP_FILE_BYTES) {
     return say(c, '⚠️ File size too large. This video is over WhatsApp’s 2 GB upload limit.\n\nPlease select a smaller quality or a file under 2 GB.');
   }
@@ -456,13 +894,45 @@ async function deliverOption(c, session, option) {
   const caption = '> 🎞️ *' + clean(session.title || dl.title || 'Movie', 120) + '*\n' +
     '> `🍿 ' + clean(option.label || option.host || 'Download', 80) + (sizeText ? ' • ' + clean(sizeText, 20) : '') + '`\n\n' +
     POWERED_BY;
-  // URL-based delivery, exactly like .cz: the file is never downloaded
-  // into the bot — Baileys fetches the remote URL and uploads it, with
-  // the movie poster as the video thumbnail.
-  const result = await sendCineSubzVideo(c.sock, c.jid, c.m,
-    { url: downloadUrl, size: sizeText },
-    fileName, caption, session.thumbnail || dl.thumbnail || '');
-  if (result?.sent) await react(c, '✅');
+  // Verified local delivery (Pupil-local functions above): the movie is
+  // downloaded to disk and verified complete BEFORE it is uploaded to
+  // WhatsApp. A truncated download is retried with a fresh signed URL
+  // and never sent — the old URL-straight-to-Baileys path could silently
+  // send a partial file, which is exactly the "download stalls halfway,
+  // then document no longer available" failure. getFreshUrl re-calls
+  // the dl API so a retry always uses a fresh signed token.
+  const result = await sendPupilVideo({
+    sock: c.sock, jid: c.jid, quoted: c.m,
+    downloadUrl, expectedSizeText: sizeText, fileName, caption,
+    posterUrl: session.thumbnail || dl.thumbnail || '',
+    getFreshUrl: async () => {
+      const freshBody = await api('dl', { url: session.url });
+      const freshDl = parseDlResponse(freshBody);
+      if (!freshDl) return '';
+      const freshChosen = matchDlOption(freshDl, option);
+      return freshChosen?.download_url || freshDl.download_url || '';
+    },
+    logger: console
+  });
+  if (result?.sent) {
+    console.log('[PUPIL DELIVERY] sent ' + (result.bytes || 0) + ' bytes, verified by ' + (result.verifiedBy || '?') + ' (' + (result.attempts || 1) + ' download attempt' + ((result.attempts || 1) > 1 ? 's' : '') + ')');
+    await react(c, '✅');
+    return result;
+  }
+  // Honest short error — never a fake success, never a partial file.
+  console.error('[PUPIL DELIVERY] failed: ' + (result?.reason || 'unknown') + ' — ' + (result?.error?.message || ''));
+  const reasonText = {
+    'too-large': '⚠️ File size too large. This video is over WhatsApp’s 2 GB upload limit.\n\nPlease select a smaller quality or a file under 2 GB.',
+    'not-found': '⚠️ This download link has expired. Please search again and pick the movie once more.',
+    'token-expired': '⚠️ The download link expired while downloading. Please try again — the bot will use a fresh link.',
+    'size-mismatch': '⚠️ The download was incomplete, so the movie was not sent. Please try again.',
+    'bad-format': '⚠️ The file from the source was not a valid video. Please try another option.',
+    'unverifiable': '⚠️ The download could not be verified, so the movie was not sent. Please try again.',
+    'no-space': '⚠️ The bot ran out of temporary space for this download. Please try again later.',
+    'upload-failed': '⚠️ WhatsApp couldn’t upload this video right now. Please try again later or select another quality.',
+    'download-failed': '⚠️ The download failed. Please try again.'
+  }[result?.reason || ''] || '⚠️ WhatsApp couldn’t upload this video right now. Please try again later or select another quality.';
+  await say(c, reasonText);
   return result;
 }
 
