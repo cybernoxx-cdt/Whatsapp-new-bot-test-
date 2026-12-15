@@ -462,7 +462,13 @@ async function waitForServerAck(sock, messageId) {
   if (!ack) throw new Error('WhatsApp did not acknowledge the status upload within 25 seconds. It was not posted.');
   if (ack.tag !== 'ack') throw new Error('Unexpected server response while posting the status.');
   const error = ack.attrs?.error;
-  if (error) throw new Error('WhatsApp rejected the status upload (server error ' + error + ').');
+  if (error) {
+    // Carry the code on the error so the caller can retry on 479
+    // (SMAX_INVALID) with the owner-only audience.
+    const err = new Error('WhatsApp rejected the status upload (server error ' + error + ').');
+    err.ackError = String(error);
+    throw err;
+  }
   return ack;
 }
 function titleFrom(args) {
@@ -529,6 +535,25 @@ export default {
       // status per 120-person chunk, i.e. duplicate statuses). Only an
       // EMFILE/ENFILE error splits the audience in halves, and every
       // send is gated on the server ack — no ack, no success.
+      // 479 (SMAX_INVALID) RETRY: the server rejects the whole stanza
+      // when ONE recipient device is stale (a removed linked device
+      // still cached — upstream 7.2.1 fixed this by not failing the
+      // whole send on a refused pre-key; Elaina 1.4.7 has no such
+      // handling). On a 479, retry the SAME part with the owner-only
+      // audience (own JID + owners): if that acks, the status IS posted
+      // (visible to the owner + in My Status) and the full audience was
+      // the problem. If it also 479s, the stanza itself is invalid and
+      // the error stands — the remaining fix is the upstream 7.2.2
+      // migration (his decision, not done unasked).
+      const minimalViewers = (() => {
+        const own = normalizePn(sock.user?.id || sock.user?.phoneNumber);
+        const set = new Set(own ? [own] : []);
+        for (const owner of owners || []) {
+          const pn = normalizePn(owner);
+          if (pn) set.add(pn);
+        }
+        return [...set];
+      })();
       const sendStatusPart = async (payload, audience) => {
         try {
           // addressing_mode 'pn' is REQUIRED (see header): without it the
@@ -560,7 +585,24 @@ export default {
           : { video: part.buffer, mimetype: 'video/mp4', gifPlayback: false,
               jpegThumbnail: part.jpegThumbnail, width: part.width, height: part.height, seconds: part.seconds,
               ...(parts.length > 1 ? { caption: (title ? title + ' ' : '') + '(' + (i + 1) + '/' + parts.length + ')' } : caption) };
-        await sendStatusPart(partPayload, viewers);
+        try {
+          await sendStatusPart(partPayload, viewers);
+        } catch (error) {
+          if (error?.ackError === '479' && viewers.length > minimalViewers.length) {
+            console.log('[UPSTATUS] Full audience rejected (479), retrying owner-only:', minimalViewers.length, 'viewers');
+            try {
+              await sendStatusPart(partPayload, minimalViewers);
+              console.log('[UPSTATUS] Owner-only retry acked — status posted to owner + self only; the full audience contains a stale device.');
+            } catch (retryError) {
+              if (retryError?.ackError === '479') {
+                throw new Error('WhatsApp rejected the status upload (server error 479 — stanza validation; the owner-only retry also failed, so the stanza itself is invalid on this library version).');
+              }
+              throw retryError;
+            }
+          } else {
+            throw error;
+          }
+        }
       }
       // Success = ✅ react only. Never a success message, never an
       // audience count, never a quality claim.

@@ -1644,24 +1644,41 @@ async function executeCommand(sock, m) {
         const modeNames = { self: 'Private', inbox: 'Inbox Only', group: 'Groups Only', both: 'Public' };
         if (!['self', 'inbox', 'group', 'both'].includes(nextMode)) {
             // Beautiful mode card — no boxes, `code` + **bold**, Zero MD style —
-            // plus a classic list picker (renders in the self-chat AND normal chats).
+            // plus BUTTONS (his instruction, 2026-12-15): the four modes as
+            // quick replies on one MB.Button message, no native list/menu.
+            // The classic list is kept only as the fallback if the button
+            // send throws (the buttons render in the self-chat; the list
+            // also renders there, so either way he can tap a mode).
             const card = `✨ *Zero MD — Mode Config*\n\n📌 *Current Mode:* \`${modeNames[BOT_MODE]}\`\n\n*Pick a mode below:*\n• *Public* — \`Everyone, everywhere\`\n• *Private* — \`Owner only\`\n• *Groups Only* — \`Groups only\`\n• *Inbox Only* — \`Inbox only\`\n\n▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱`;
             try { await sock.sendMessage(jid, { text: card }, { quoted: m }); } catch {}
             try {
-                await sock.sendMessage(jid, {
-                    text: '👇 Choose a mode from the list below.',
-                    title: '✨ Zero MD — Mode Config',
-                    footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
-                    buttonText: '📋 Select a mode',
-                    sections: [{ title: 'MODES', rows: [
-                        { title: '🌍 Public Mode', rowId: `${prefix}mode both`, description: 'Everyone, everywhere' },
-                        { title: '🔒 Private Mode', rowId: `${prefix}mode self`, description: 'Owner only' },
-                        { title: '👥 Groups Only', rowId: `${prefix}mode group`, description: 'Groups only' },
-                        { title: '📥 Inbox Only', rowId: `${prefix}mode inbox`, description: 'Inbox only' },
-                    ] }],
-                }, { quoted: m });
+                const modeButtons = new B.MB.Button(sock)
+                    .setTitle('✨ Zero MD — Mode Config')
+                    .setBody('👇 Tap a mode below.')
+                    .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
+                    .addReply('🌍 Public', `${prefix}mode both`)
+                    .addReply('🔒 Private', `${prefix}mode self`)
+                    .addReply('👥 Groups Only', `${prefix}mode group`)
+                    .addReply('📥 Inbox Only', `${prefix}mode inbox`);
+                await modeButtons.send(jid, { quoted: m });
             } catch (e) {
-                console.log('[MODE] List failed, card already sent:', e.message);
+                console.log('[MODE] Buttons failed, falling back to list:', e.message);
+                try {
+                    await sock.sendMessage(jid, {
+                        text: '👇 Choose a mode from the list below.',
+                        title: '✨ Zero MD — Mode Config',
+                        footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
+                        buttonText: '📋 Select a mode',
+                        sections: [{ title: 'MODES', rows: [
+                            { title: '🌍 Public Mode', rowId: `${prefix}mode both`, description: 'Everyone, everywhere' },
+                            { title: '🔒 Private Mode', rowId: `${prefix}mode self`, description: 'Owner only' },
+                            { title: '👥 Groups Only', rowId: `${prefix}mode group`, description: 'Groups only' },
+                            { title: '📥 Inbox Only', rowId: `${prefix}mode inbox`, description: 'Inbox only' },
+                        ] }],
+                    }, { quoted: m });
+                } catch (e2) {
+                    console.log('[MODE] List fallback failed, card already sent:', e2.message);
+                }
             }
             return;
         }
@@ -1997,8 +2014,8 @@ async function start() {
                                 .setBody('⚙️ *Zero MD — Connected*')
                                 .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
                                 .setThumbnail(CONNECT_IMAGE_URL)
-                                .addButton('📋 Menu', `${prefix}menu`)
-                                .addButton('💓 Alive', `${prefix}alive`);
+                                .addButton('📋 𝐌𝐄𝐍𝐔', `${prefix}menu`)
+                                .addButton('🌧️ 𝐀𝐋𝐈𝐕𝐄', `${prefix}alive`);
                             await connectButtons.send(selfJid);
                         } catch (e) {
                             console.log('Connect ButtonV2 with thumbnail failed, retrying plain:', e.message);
@@ -2006,8 +2023,8 @@ async function start() {
                                 const plainButtons = new B.MB.ButtonV2(sock)
                                     .setBody('⚙️ *Zero MD — Connected*')
                                     .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
-                                    .addButton('📋 Menu', `${prefix}menu`)
-                                    .addButton('💓 Alive', `${prefix}alive`);
+                                    .addButton('📋 𝐌𝐄𝐍𝐔', `${prefix}menu`)
+                                    .addButton('🌧️ 𝐀𝐋𝐈𝐕𝐄', `${prefix}alive`);
                                 await plainButtons.send(selfJid);
                             } catch (e2) {
                                 console.log('Connect ButtonV2 failed:', e2.message);
