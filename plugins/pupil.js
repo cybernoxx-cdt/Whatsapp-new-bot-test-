@@ -60,6 +60,8 @@ const clean = (v, n = 180) => String(v ?? '')
   .replace(/[\u0000-\u001f\u007f]/g, ' ')
   .replace(/\s+/g, ' ').trim().slice(0, n);
 const bold = v => '*' + clean(v, 450) + '*';
+// Credit line used under the short download messages.
+const POWERED_BY = 'ᴩᴏᴡᴇʀᴅ ʙy ꜱᴀᴠᴇᴍᴅʀᴀ ᴅᴀᴍᴩʀɪyᴀ';
 
 function isPrivateOrReservedHost(hostname) {
   const host = String(hostname || '').toLowerCase();
@@ -427,10 +429,9 @@ function cleanFileName(name, fallback = 'PupilVideo Movie.mp4') {
 
 async function deliverOption(c, session, option) {
   await react(c, '⬇️');
-  await say(c, '⏳ *PREPARING YOUR DOWNLOAD*\n\n🎬 *Title:* ' + bold(session.title || 'Movie') +
-    '\n🎥 *Option:* ' + bold(option.label || option.host || 'Download') +
-    (option.size ? '\n💾 *Size:* ' + clean(option.size, 20) : '') +
-    '\n\n📤 Uploading the video to WhatsApp…\n\n*✦ Zero MD*');
+  // Short status message only: movie name in a quote, the upload line in
+  // backticks, and the credit line below — no long PREPARING block.
+  await say(c, '> 🎞️ *' + clean(session.title || 'Movie', 120) + '*\n> `🍿 Uploading to WhatsApp…`\n\n' + POWERED_BY);
   // Call dl at delivery time so the signed token in the download URL is fresh.
   const body = await api('dl', { url: session.url });
   const dl = parseDlResponse(body);
@@ -450,10 +451,11 @@ async function deliverOption(c, session, option) {
     return say(c, '⚠️ File size too large. This video is over WhatsApp’s 2 GB upload limit.\n\nPlease select a smaller quality or a file under 2 GB.');
   }
   const fileName = cleanFileName(chosen?.filename || dl.filename || (session.title || 'PupilVideo Movie') + '.mp4');
-  const caption = '🎬 *' + clean(session.title || dl.title || 'Movie', 120) + '*\n' +
-    '🎥 *Option:* ' + clean(option.label || option.host || 'Download', 100) + '\n' +
-    (sizeText ? '💾 *Size:* ' + clean(sizeText, 20) + '\n' : '') +
-    '✦ *Zero MD*';
+  // Short caption in the same style as the status message: movie name in
+  // a quote, option + size in backticks, credit line below.
+  const caption = '> 🎞️ *' + clean(session.title || dl.title || 'Movie', 120) + '*\n' +
+    '> `🍿 ' + clean(option.label || option.host || 'Download', 80) + (sizeText ? ' • ' + clean(sizeText, 20) : '') + '`\n\n' +
+    POWERED_BY;
   // URL-based delivery, exactly like .cz: the file is never downloaded
   // into the bot — Baileys fetches the remote URL and uploads it, with
   // the movie poster as the video thumbnail.
