@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { readMegaAutoStart, ensureMongo, discoverMegaSessions, triggerMegaCleanup, MEGA_DISCOVERED_CAP, MEGA_DISCOVERED_MIN_INDEX, DEFAULT_PAIR_SITE_URL } from './lib/mega-auto.js';
 
 const MAX_SESSIONS = Math.max(1, Math.min(11, Number(process.env.MAX_SESSIONS || 11)));
 const baseNumber = process.env.BOT_NUMBER || process.env.OWNER_NUMBER || '94707085822';
@@ -61,6 +62,14 @@ const terminalReason = new Map();
 const connectedAccounts = new Map();
 const startedAt = new Map();
 const lastHeartbeat = new Map();
+// Mega auto-discovery state. Mega-discovered sessions get indices from
+// 12 up (secret slots are 1-11). `deadMegaNumbers` holds the numbers of
+// Mega sessions that logged out, so a later discovery poll never
+// re-starts them. `megaSpawnedNumbers` is the dedup set for sessions
+// already started from Mega this process lifetime.
+const deadMegaNumbers = new Set();
+const megaSpawnedNumbers = new Set();
+let nextMegaIndex = MEGA_DISCOVERED_MIN_INDEX;
 const workerWatchdog = setInterval(() => {
     const now = Date.now();
     for (const [index, child] of children) {
@@ -77,6 +86,87 @@ let shuttingDown = false;
 
 function logSession(index, message) {
     console.log(`[Session ${index}] ${message}`);
+}
+
+// ================= MEGA AUTO SESSION START =================
+// The pair site uploads each paired session to Mega as
+// `<phone-number>.json`. When the `megaAutoStart` switch (MongoDB
+// `settings` collection, toggled by the `.megaautostart` plugin) is ON,
+// this supervisor logs into that Mega account, lists those files, and
+// starts any it has not seen before — no SESSION_ID secret and no
+// workflow change needed for a new session. Default OFF. If MongoDB
+// is unreachable or MEGA_EMAIL / MEGA_PASSWORD are missing, the
+// feature stays OFF and the bot carries on with its secret slots only.
+// The setting is re-read on every run, so toggling takes effect
+// without a restart. The bot's MongoDB `Session` model (persisting a
+// RUNNING session's updated auth state) is untouched — this only
+// changes DISCOVERY.
+async function getMegaSetting() {
+    const uri = process.env.MONGODB_URI || '';
+    if (!uri) return false;
+    try {
+        const { default: mongoose } = await import('mongoose');
+        const connected = await ensureMongo(mongoose, uri);
+        if (!connected) {
+            console.log('[MEGA-AUTO] MongoDB unreachable; Mega Auto Session Start stays OFF.');
+            return false;
+        }
+        return await readMegaAutoStart(mongoose);
+    } catch (error) {
+        console.log('[MEGA-AUTO] Could not read the megaAutoStart setting:', error?.message || error, '; staying OFF.');
+        return false;
+    }
+}
+
+function megaLogin() {
+    const email = (process.env.MEGA_EMAIL || '').trim();
+    const password = process.env.MEGA_PASSWORD || '';
+    if (!email || !password) return Promise.reject(new Error('MEGA_EMAIL / MEGA_PASSWORD are not set.'));
+    return import('megajs').then(({ Storage }) => new Promise((resolve, reject) => {
+        let settled = false;
+        const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36';
+        const storage = new Storage({ email, password, userAgent }, (error) => {
+            if (settled) return;
+            if (error) { settled = true; reject(error instanceof Error ? error : new Error(String(error))); }
+            else { settled = true; resolve(storage); }
+        });
+        storage.on('error', (error) => {
+            if (!settled) { settled = true; reject(error instanceof Error ? error : new Error(String(error))); }
+        });
+    }));
+}
+
+async function runMegaDiscovery() {
+    if (shuttingDown) return;
+    try {
+        await discoverMegaSessions({
+            getSetting: getMegaSetting,
+            megaLogin,
+            isNumberTaken: (number) => {
+                const digits = String(number || '').replace(/[^0-9]/g, '');
+                if (!digits) return true;
+                if (deadMegaNumbers.has(digits)) return true;
+                if (megaSpawnedNumbers.has(digits)) return true;
+                return sessions.some(s => String(s.number || '').replace(/[^0-9]/g, '') === digits);
+            },
+            allocateIndex: () => {
+                const megaCount = sessions.filter(s => s.index >= MEGA_DISCOVERED_MIN_INDEX).length;
+                if (megaCount >= MEGA_DISCOVERED_CAP) return null;
+                while (sessions.some(s => s.index === nextMegaIndex) || children.has(nextMegaIndex) || terminalReason.has(nextMegaIndex)) nextMegaIndex++;
+                return nextMegaIndex++;
+            },
+            spawnSession: (session) => {
+                megaSpawnedNumbers.add(String(session.number || '').replace(/[^0-9]/g, ''));
+                sessions.push(session);
+                status.set(session.index, 'starting');
+                restartCounts.set(session.index, 0);
+                launch(session);
+            },
+            log: (message) => console.log(message),
+        });
+    } catch (error) {
+        console.log('[MEGA-AUTO] Discovery run failed:', error?.message || error);
+    }
 }
 
 function launch(session) {
@@ -203,6 +293,25 @@ function launch(session) {
             status.set(session.index, 'logged_out');
             terminalReason.set(session.index, authReason);
             logSession(session.index, '⛔ Restart disabled: ' + authReason + '. Stop any other runner using this WhatsApp account, then manually restart this workflow. Do not relink unless WhatsApp explicitly shows the device was logged out.');
+            // Mega cleanup: this session logged out, so its Mega file is
+            // stale. Remember the number so a later discovery poll never
+            // re-starts it, and ask the pair site to delete the file so
+            // a future re-pair starts clean. Fire-and-forget, never
+            // throws, never retries. Do NOT delete the file if another
+            // live session uses the same number — it may be a re-pair
+            // whose file is the live one.
+            const loggedOutDigits = String(session.number || '').replace(/[^0-9]/g, '');
+            if (loggedOutDigits) deadMegaNumbers.add(loggedOutDigits);
+            const otherLiveSameNumber = loggedOutDigits && sessions.some(s => s.index !== session.index && String(s.number || '').replace(/[^0-9]/g, '') === loggedOutDigits && !terminalReason.has(s.index));
+            if (otherLiveSameNumber) {
+                logSession(session.index, `[MEGA-AUTO] Cleanup skipped for ${loggedOutDigits}: another live session uses this number (its Mega file may be the live one).`);
+            } else if (loggedOutDigits) {
+                void triggerMegaCleanup(loggedOutDigits, {
+                    pairSiteUrl: process.env.PAIR_SITE_URL || DEFAULT_PAIR_SITE_URL,
+                    cleanupSecret: process.env.PAIR_CLEANUP_SECRET || '',
+                    log: (message) => logSession(session.index, message),
+                });
+            }
             reportStatus();
             if (terminalReason.size >= sessions.length) {
                 console.error('⛔ All configured sessions are blocked by authentication/stream conflicts. Exiting with code 78 so the workflow does not restart-loop.');
@@ -239,10 +348,19 @@ function reportStatus() {
 const statusTimer = setInterval(reportStatus, 60000);
 statusTimer.unref();
 
+// Mega auto-discovery: re-check every 10 minutes (env
+// MEGA_DISCOVERY_INTERVAL_MS, default 600000), re-reading the
+// megaAutoStart setting each time so toggling takes effect without a
+// restart. The run itself is async and never throws.
+const MEGA_DISCOVERY_INTERVAL_MS = Math.max(60000, Number(process.env.MEGA_DISCOVERY_INTERVAL_MS || 600000));
+const megaDiscoveryTimer = setInterval(() => { void runMegaDiscovery(); }, MEGA_DISCOVERY_INTERVAL_MS);
+megaDiscoveryTimer.unref();
+
 function shutdown(signal) {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(statusTimer);
+    clearInterval(megaDiscoveryTimer);
     clearInterval(workerWatchdog);
     console.log(`🛑 Multi-session manager received ${signal}; stopping all workers...`);
     for (const child of children.values()) child.kill(signal);
@@ -254,3 +372,6 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 for (const session of sessions) launch(session);
 reportStatus();
+
+// One Mega discovery run on startup (then every 10 minutes above).
+void runMegaDiscovery();
