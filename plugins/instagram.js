@@ -312,10 +312,13 @@ function isInstagramUrl(value) {
   try {
     const u = new URL(String(value || '').trim());
     if (u.protocol !== 'https:') return false;
-    const host = u.hostname.toLowerCase().replace(/^www\./, '');
-    if (!['instagram.com', 'instagr.am'].includes(host)) return false;
-    // reel / post / reels / tv only — profile, story and explore links are out.
-    return /^\/(reel|reels|p|tv)\/[^/]+/i.test(u.pathname);
+    // instagram.com + any subdomain (www, m, …) and instagr.am.
+    const host = u.hostname.toLowerCase();
+    if (host !== 'instagram.com' && host !== 'instagr.am' && !host.endsWith('.instagram.com')) return false;
+    // reel / post / reels / tv ANYWHERE in the path — covers plain links
+    // (/reel/<id>), share links (/share/reel/<id>) and profile links
+    // (/<username>/reel/<id>). Profile, story and explore links are out.
+    return /\/(reel|reels|p|tv)\/[^/]+/i.test(u.pathname);
   } catch { return false; }
 }
 
