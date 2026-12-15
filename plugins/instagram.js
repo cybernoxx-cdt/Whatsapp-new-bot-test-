@@ -27,7 +27,7 @@ import { spawn } from 'node:child_process';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 
 const API_BASE = 'https://whiteshadow-x-api.onrender.com/api/download';
-const API_KEY = process.env.WHITESHADOW_APITOKEN || process.env.WHITESHADOW_API_TOKEN || '';
+const API_KEY = process.env.WHITESHADOW_APITOKEN || process.env.WHITESHADOW_API_TOKEN || process.env.WHITE_SHADOW_API_TOKEN || '';
 const TTL = 30 * 60 * 1000;
 const MAX_BYTES = 120 * 1024 * 1024;
 const FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
