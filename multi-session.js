@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { readMegaAutoStart, ensureMongo, discoverMegaSessions, triggerMegaCleanup, MEGA_DISCOVERED_CAP, MEGA_DISCOVERED_MIN_INDEX, DEFAULT_PAIR_SITE_URL } from './lib/mega-auto.js';
+import { readMegaAutoStart, readSessionEnabled, ensureMongo, discoverMegaSessions, triggerMegaCleanup, MEGA_DISCOVERED_CAP, MEGA_DISCOVERED_MIN_INDEX, DEFAULT_PAIR_SITE_URL } from './lib/mega-auto.js';
 
 const MAX_SESSIONS = Math.max(1, Math.min(11, Number(process.env.MAX_SESSIONS || 11)));
 const baseNumber = process.env.BOT_NUMBER || process.env.OWNER_NUMBER || '94707085822';
@@ -147,6 +147,23 @@ async function getMegaSetting() {
     }
 }
 
+// Per-session ON/OFF (admin panel on the pair site): a session whose
+// `sessionEnabled:<number>` setting is explicitly false is not started
+// by Mega discovery. Default enabled — a missing setting or an
+// unreachable MongoDB never kills a session.
+async function isMegaSessionEnabled(number) {
+    const uri = process.env.MONGODB_URI || '';
+    if (!uri) return true;
+    try {
+        const { default: mongoose } = await import('mongoose');
+        const connected = await ensureMongo(mongoose, uri);
+        if (!connected) return true;
+        return await readSessionEnabled(mongoose, number);
+    } catch {
+        return true;
+    }
+}
+
 function megaLogin() {
     const email = (process.env.MEGA_EMAIL || '').trim();
     const password = process.env.MEGA_PASSWORD || '';
@@ -170,6 +187,7 @@ async function runMegaDiscovery() {
     try {
         await discoverMegaSessions({
             getSetting: getMegaSetting,
+            isSessionEnabled: isMegaSessionEnabled,
             megaLogin,
             isNumberTaken: (number, fileTs) => {
                 const digits = String(number || '').replace(/[^0-9]/g, '');
