@@ -510,6 +510,10 @@ async function loadSettings() {
     }
     await saveImageSettings();
     console.log('📞 Auto call:', CALL_ON ? 'ON' : 'OFF');
+    // Per-session mode is visible at startup: a non-owner reply is only
+    // possible when this session's mode is not Private, so the mode must
+    // be checkable in the Actions log without running .mode.
+    console.log(`🔐 Bot mode: ${BOT_MODE} (session ${SESSION_KEY})`);
 }
 
 // Presence, SHAVIYA-XMD style: presence updates ONLY — no account
@@ -575,12 +579,54 @@ async function saveImageSettings() {
     } catch (e) { console.log('Image settings save error:', e.message); }
 }
 
+// Mode refresh (60s TTL): a mode change on one session must reach the
+// other running sessions without a restart, or a non-owner can keep using
+// a session the owner already set to Private. Each session re-reads its
+// own mode key from MongoDB at most once a minute.
+let LAST_MODE_REFRESH = 0;
+async function refreshBotMode() {
+    const now = Date.now();
+    if (now - LAST_MODE_REFRESH < 60000) return;
+    LAST_MODE_REFRESH = now;
+    if (!dbOn()) return;
+    try {
+        const st = await Setting.findOne({ key: BOT_MODE_KEY });
+        if (st && ['self', 'inbox', 'group', 'both'].includes(st.value) && st.value !== BOT_MODE) {
+            BOT_MODE = st.value;
+            if (ACTIVE_SOCKET) ACTIVE_SOCKET.public = BOT_MODE !== 'self';
+            console.log(`🔐 Bot mode refreshed: ${BOT_MODE} (session ${SESSION_KEY})`);
+        }
+    } catch {}
+}
+
 async function setBotMode(mode) {
     BOT_MODE = ['self', 'inbox', 'group', 'both'].includes(mode) ? mode : 'self';
     try {
         if (dbOn()) {
             await Setting.findOneAndUpdate({ key: BOT_MODE_KEY }, { value: BOT_MODE }, { upsert: true });
             await Setting.findOneAndUpdate({ key: BOT_MODE_CONFIGURED_KEY }, { value: true }, { upsert: true });
+            // Private is a lock-down, not a per-session preference: a
+            // non-owner used .jet on a session the owner believed was
+            // Private, because the mode was only set on one session and
+            // the other sessions kept their own (non-Private) mode. So
+            // setting Private writes it to EVERY session's mode key —
+            // no session stays open to non-owners. Other modes stay
+            // per-session, so a Public/Inbox/Groups session is still
+            // possible on its own. Running sessions pick the change up
+            // within a minute via refreshBotMode(); a restart applies it
+            // immediately.
+            if (BOT_MODE === 'self') {
+                try {
+                    const ids = await Session.distinct('sessionId');
+                    const targets = [...new Set([...(ids || []), SESSION_KEY])].filter(Boolean);
+                    for (const id of targets) {
+                        if (id === SESSION_KEY) continue;
+                        await Setting.findOneAndUpdate({ key: `botMode:${id}` }, { value: 'self' }, { upsert: true });
+                        await Setting.findOneAndUpdate({ key: `botModeConfigured:${id}` }, { value: true }, { upsert: true });
+                    }
+                    if (targets.length > 1) console.log(`🔐 Bot mode: self — synced to ${targets.length} session(s)`);
+                } catch (e) { console.log('Bot mode sync error (current session still Private):', e.message); }
+            }
         }
         else {
             fs.mkdirSync('./data', { recursive: true });
@@ -1482,6 +1528,11 @@ async function executeCommand(sock, m) {
     const trimmed = String(body || '').trim();
     const jid = m.key.remoteJid;
     if (!jid || jid === 'status@broadcast') return;
+
+    // Pick up a mode change made on another session (e.g. Private synced
+    // to this session by .mode) without waiting for a restart — the gate
+    // below must see the current mode, not the one from startup.
+    await refreshBotMode();
 
     // Keep URLs case-sensitive; normalize only the command name.
     const parts = trimmed.slice(prefix.length).trim().split(/\s+/);
