@@ -63,13 +63,42 @@ const connectedAccounts = new Map();
 const startedAt = new Map();
 const lastHeartbeat = new Map();
 // Mega auto-discovery state. Mega-discovered sessions get indices from
-// 12 up (secret slots are 1-11). `deadMegaNumbers` holds the numbers of
-// Mega sessions that logged out, so a later discovery poll never
-// re-starts them. `megaSpawnedNumbers` is the dedup set for sessions
-// already started from Mega this process lifetime.
-const deadMegaNumbers = new Set();
+// 12 up (secret slots are 1-11). `deadMegaTimestamps` maps a number to
+// the timestamp of the Mega file whose session logged out, so a later
+// discovery poll never re-starts THAT file — but a NEWER file for the
+// same number (a re-pair after the logout) is startable, because its
+// timestamp is greater than the dead one. `megaSpawnedNumbers` is the
+// dedup set for sessions already started from Mega this process lifetime.
+// `pluginCount` is captured from the first worker's "Plugins loaded"
+// line (that per-session line is suppressed) and shown in the single
+// status summary instead. `pendingCleanup` batches logout-cleanup
+// outcomes into ONE summary line (see recordCleanupOutcome).
+const deadMegaTimestamps = new Map();
 const megaSpawnedNumbers = new Set();
 let nextMegaIndex = MEGA_DISCOVERED_MIN_INDEX;
+let pluginCount = 0;
+const pendingCleanup = { cleaned: 0, failed: 0, skipped: 0 };
+let cleanupSummaryTimer = null;
+
+function recordCleanupOutcome(result) {
+    if (!result) return;
+    if (result.skipped) pendingCleanup.skipped++;
+    else if (result.error || result.ok === false) pendingCleanup.failed++;
+    else pendingCleanup.cleaned++;
+    if (cleanupSummaryTimer) return;
+    cleanupSummaryTimer = setTimeout(() => {
+        cleanupSummaryTimer = null;
+        const parts = [];
+        if (pendingCleanup.cleaned) parts.push(`${pendingCleanup.cleaned} cleaned`);
+        if (pendingCleanup.failed) parts.push(`${pendingCleanup.failed} failed`);
+        if (pendingCleanup.skipped) parts.push(`${pendingCleanup.skipped} skipped`);
+        pendingCleanup.cleaned = 0;
+        pendingCleanup.failed = 0;
+        pendingCleanup.skipped = 0;
+        if (parts.length) console.log(`[MEGA-AUTO] Mega cleanup: ${parts.join(', ')}.`);
+    }, 5000);
+    cleanupSummaryTimer.unref?.();
+}
 const workerWatchdog = setInterval(() => {
     const now = Date.now();
     for (const [index, child] of children) {
@@ -142,11 +171,18 @@ async function runMegaDiscovery() {
         await discoverMegaSessions({
             getSetting: getMegaSetting,
             megaLogin,
-            isNumberTaken: (number) => {
+            isNumberTaken: (number, fileTs) => {
                 const digits = String(number || '').replace(/[^0-9]/g, '');
                 if (!digits) return true;
-                if (deadMegaNumbers.has(digits)) return true;
                 if (megaSpawnedNumbers.has(digits)) return true;
+                // Dead file: only block the SAME or an OLDER file. A
+                // newer file for this number is a re-pair after the
+                // logout, so it is startable — drop the dead entry.
+                if (deadMegaTimestamps.has(digits)) {
+                    const deadTs = Number(deadMegaTimestamps.get(digits) || 0) || 0;
+                    if (Number(fileTs || 0) <= deadTs) return true;
+                    deadMegaTimestamps.delete(digits);
+                }
                 return sessions.some(s => String(s.number || '').replace(/[^0-9]/g, '') === digits);
             },
             allocateIndex: () => {
@@ -238,6 +274,15 @@ function launch(session) {
             // Harmless Emscripten warning from the WASM/wrtc native layer
             // (Atomics.wait note) — not an error, just log noise.
             if (/Blocking on the main thread is very dangerous/i.test(line)) continue;
+            // "Plugins loaded: N (...)" is printed by EVERY worker — one
+            // line per session. Capture the count once for the single
+            // status summary and do not print the per-session line.
+            const pluginMatch = line.match(/Plugins loaded:\s*(\d+)/);
+            if (pluginMatch) {
+                const n = Number(pluginMatch[1]);
+                if (n > 0) pluginCount = n;
+                continue;
+            }
             if (line.includes('BOT_HEARTBEAT')) {
                 lastHeartbeat.set(session.index, Date.now());
                 continue;
@@ -294,23 +339,25 @@ function launch(session) {
             terminalReason.set(session.index, authReason);
             logSession(session.index, '⛔ Restart disabled: ' + authReason + '. Stop any other runner using this WhatsApp account, then manually restart this workflow. Do not relink unless WhatsApp explicitly shows the device was logged out.');
             // Mega cleanup: this session logged out, so its Mega file is
-            // stale. Remember the number so a later discovery poll never
-            // re-starts it, and ask the pair site to delete the file so
-            // a future re-pair starts clean. Fire-and-forget, never
-            // throws, never retries. Do NOT delete the file if another
-            // live session uses the same number — it may be a re-pair
-            // whose file is the live one.
+            // stale. Remember the file's timestamp so a later discovery
+            // poll never re-starts THAT file — a newer re-pair for the
+            // same number is still startable — and ask the pair site to
+            // delete the file so a future re-pair starts clean.
+            // Fire-and-forget, never throws, never retries. Do NOT
+            // delete the file if another live session uses the same
+            // number — it may be a re-pair whose file is the live one.
+            // No per-number log line: outcomes are batched into ONE
+            // "[MEGA-AUTO] Mega cleanup: ..." summary line.
             const loggedOutDigits = String(session.number || '').replace(/[^0-9]/g, '');
-            if (loggedOutDigits) deadMegaNumbers.add(loggedOutDigits);
+            if (loggedOutDigits) deadMegaTimestamps.set(loggedOutDigits, Number(session.timestamp || 0) || 0);
             const otherLiveSameNumber = loggedOutDigits && sessions.some(s => s.index !== session.index && String(s.number || '').replace(/[^0-9]/g, '') === loggedOutDigits && !terminalReason.has(s.index));
             if (otherLiveSameNumber) {
-                logSession(session.index, `[MEGA-AUTO] Cleanup skipped for ${loggedOutDigits}: another live session uses this number (its Mega file may be the live one).`);
+                recordCleanupOutcome({ skipped: true, reason: 'live-same-number' });
             } else if (loggedOutDigits) {
-                void triggerMegaCleanup(loggedOutDigits, {
+                triggerMegaCleanup(loggedOutDigits, {
                     pairSiteUrl: process.env.PAIR_SITE_URL || DEFAULT_PAIR_SITE_URL,
                     cleanupSecret: process.env.PAIR_CLEANUP_SECRET || '',
-                    log: (message) => logSession(session.index, message),
-                });
+                }).then(recordCleanupOutcome, (error) => recordCleanupOutcome({ error: error?.message || String(error) }));
             }
             reportStatus();
             if (terminalReason.size >= sessions.length) {
@@ -339,7 +386,7 @@ function reportStatus() {
     // successful VoIP initialization. Count it in BOTH cumulative readiness
     // totals; the old mutually-exclusive counter incorrectly showed 0 connected.
     const whatsappConnected = counts.connected + counts.online;
-    const summary = `📊 Sessions: ${sessions.length} configured | ${counts.online} VoIP-ready | ${whatsappConnected} WhatsApp-connected | ${counts.reconnecting} reconnecting | ${counts.starting} starting | ${counts.logged_out} logged-out/invalid | ${counts.stopped} stopped`;
+    const summary = `📊 Sessions: ${sessions.length} configured | ${counts.online} VoIP-ready | ${whatsappConnected} WhatsApp-connected | ${counts.reconnecting} reconnecting | ${counts.starting} starting | ${counts.logged_out} logged-out/invalid | ${counts.stopped} stopped${pluginCount ? ` | ${pluginCount} plugins` : ''}`;
     if (summary !== lastReportedSummary) {
         console.log(summary);
         lastReportedSummary = summary;
@@ -361,6 +408,7 @@ function shutdown(signal) {
     shuttingDown = true;
     clearInterval(statusTimer);
     clearInterval(megaDiscoveryTimer);
+    if (cleanupSummaryTimer) clearTimeout(cleanupSummaryTimer);
     clearInterval(workerWatchdog);
     console.log(`🛑 Multi-session manager received ${signal}; stopping all workers...`);
     for (const child of children.values()) child.kill(signal);
