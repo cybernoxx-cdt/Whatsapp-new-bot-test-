@@ -61,6 +61,10 @@ const terminalReason = new Map();
 const connectedAccounts = new Map();
 const startedAt = new Map();
 const lastHeartbeat = new Map();
+// `pluginCount` is captured from the first worker's "Plugins loaded"
+// line (that per-session line is suppressed) and shown in the single
+// status summary instead.
+let pluginCount = 0;
 const workerWatchdog = setInterval(() => {
     const now = Date.now();
     for (const [index, child] of children) {
