@@ -2221,8 +2221,15 @@ if (!MONGODB_URI) {
         await mongoose.connect(MONGODB_URI);
         console.log('✅ MongoDB connected');
     } catch (e) {
-        console.log('❌ MongoDB connect error:', e.message);
-        process.exit(1);
+        // Do NOT exit here: a wrong MongoDB password used to kill every
+        // worker in a crash loop (run #884, bad auth), so no session —
+        // not even the secret-slot ones — could ever connect. The code
+        // already guards every MongoDB read/write with dbOn() and falls
+        // back to local file settings, so the bot runs fine without
+        // MongoDB (settings just do not persist to the cloud, and the
+        // admin panel / per-session toggles cannot see this session
+        // until the password is fixed). Log loudly and carry on.
+        console.log('⚠️ MongoDB connect failed (' + e.message + ') — continuing with local file settings only. Fix the MONGODB_URI password to restore cloud settings.');
     }
 }
 
