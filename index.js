@@ -102,7 +102,16 @@ const MANUAL_DIAL_COOLDOWN_MS = 30000;
 const clean = (n) => String(n).replace(/[^0-9]/g, '');
 const NUMBER = clean(config.number);
 const OWNER_NUMBER_LIST = String(process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || '').split(/[ ,;]+/).map(clean).filter(Boolean);
-const OWNERS = [...new Set([NUMBER, ...(config.owners || []).map(clean), ...OWNER_NUMBER_LIST].filter(Boolean))];
+// STRICT owner list: only the configured OWNER NUMBER(s). The bot session's
+// own number (NUMBER) is deliberately NOT here — a session on any other
+// number must grant owner to nobody, not even its own account (fromMe) or
+// its self-chat. Run #880 proved the old list wrong: every Session 2
+// command was fromMe, so a non-owner session's own number passed as owner
+// in Private mode. The owner sends commands from his owner number, so
+// matching the sender's verified phone number against this list is
+// sufficient — including on the session that runs on the owner number
+// itself (there, NUMBER is the owner number, so it matches).
+const OWNERS = [...new Set([...(config.owners || []).map(clean), ...OWNER_NUMBER_LIST].filter(Boolean))];
 const MONGODB_URI = config.mongodbUri;
 const SESSION_KEY = config.sessionKey;
 const AUDIO_URL = String(config.audioUrl || '').trim();
@@ -1551,14 +1560,23 @@ async function executeCommand(sock, m) {
     const isPublic = name === 'public';
     const plugin = PLUGIN_MAP.get(name);
 
-    // Group messages identify the sender via participant; newer Baileys builds
-    // may expose the phone-number JID as participantAlt when the primary is an LID.
-    const senders = senderNumbers(m);
+    // STRICT sender: for a fromMe message the sender is the bot account
+    // itself — key.remoteJid is the RECIPIENT there, not the sender, so it
+    // must never be counted (a fromMe message to the owner would otherwise
+    // falsely match ownerNumber). For incoming messages the sender comes
+    // from senderNumbers() + LID resolution (round-trip verified).
+    // (Group messages identify the sender via participant; newer Baileys
+    // builds may expose the PN JID as participantAlt when the primary is
+    // an LID.)
+    const senders = m.key?.fromMe === true
+        ? (clean(NUMBER) ? [clean(NUMBER)] : [])
+        : senderNumbers(m);
     // LID-only senders: Elaina defaults to LID addressing, so the owner's
     // DM can arrive as @lid with no PN alt — then owner matching (PN-based)
     // fails and self mode silently drops every command. Resolve LID->PN
     // from the Signal store so both sessions recognise the owner again.
     try {
+        if (m.key?.fromMe !== true) {
         const lidCandidates = [m.key?.participant, m.key?.participantAlt, m.key?.remoteJid, m.key?.remoteJidAlt, m.participant, m.sender]
             .filter(v => typeof v === 'string' && v.endsWith('@lid'));
         for (const lid of [...new Set(lidCandidates)]) {
@@ -1587,38 +1605,17 @@ async function executeCommand(sock, m) {
             }
             if (num && !senders.includes(num)) senders.push(num);
         }
+        } // end if (!fromMe)
     } catch {}
 
-    // WhatsApp self-chat can arrive with an LID/alternate JID and may not
-    // consistently set fromMe on every linked-device event. Match the chat
-    // against the connected account's own PN/LID identifiers as a fallback.
-    const ownIdentityValues = [
-        sock.user?.id,
-        sock.user?.jid,
-        sock.user?.phoneNumber,
-        sock.user?.lid,
-        sock.user?.lidJid,
-    ].filter(Boolean).map(value => String(value).toLowerCase());
-    const normalizeJid = value => String(value || '').toLowerCase().replace(/:\\d+(?=@)/, '');
-    const ownJids = new Set(ownIdentityValues.map(normalizeJid));
-    const ownNumbers = new Set(ownIdentityValues
-        .filter(value => !value.includes('@') || value.endsWith('@s.whatsapp.net'))
-        .map(value => clean(value.split('@')[0].split(':')[0]))
-        .filter(Boolean));
-    const chatJid = normalizeJid(jid);
-    const alternateChatJid = normalizeJid(m.key?.remoteJidAlt);
-    const isBotSelfChat = ownJids.has(chatJid)
-        || ownJids.has(alternateChatJid)
-        || (!!chatJid && ownNumbers.has(clean(chatJid.split('@')[0])));
-
-    // Owner reason is logged with every command: a non-owner must never
-    // show owner=true in Private mode, so the decision has to be auditable
-    // (fromMe / selfChat / ownerNumber / none) instead of a bare boolean.
+    // STRICT owner: only the configured OWNER NUMBER is owner. No fromMe,
+    // no self-chat, no bot-number shortcut — those are what let a non-owner
+    // session's own number pass as owner in Private mode (run #880: every
+    // Session 2 command arrived as fromMe). The owner sends commands from
+    // his owner number, so this single check is sufficient. The reason is
+    // logged with every command so a non-owner must never show owner=true.
     const ownerMatch = senders.find(number => OWNERS.includes(number));
-    const ownerReason = m.key?.fromMe === true ? 'fromMe'
-        : isBotSelfChat ? 'selfChat'
-        : ownerMatch ? 'ownerNumber'
-        : 'none';
+    const ownerReason = ownerMatch ? 'ownerNumber' : 'none';
     const isOwner = ownerReason !== 'none';
 
     if (trimmed.startsWith(prefix)) {

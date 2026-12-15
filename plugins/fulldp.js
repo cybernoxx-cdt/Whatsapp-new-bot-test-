@@ -20,8 +20,9 @@ export default {
 
     async run({ sock, m, jid, prefix, isOwner }) {
         try {
-            // Owner-only check is also enforced by the central command handler.
-            if (!isOwner && !m.key?.fromMe) {
+            // Owner-only check is also enforced by the central command handler
+            // (strict: only the owner number is owner — fromMe is not owner).
+            if (!isOwner) {
                 return await sock.sendMessage(jid, {
                     text: '🔒 This command is for the owner only.',
                 }, { quoted: m });
