@@ -101,6 +101,7 @@ let lastManualDialAt = 0;
 const MANUAL_DIAL_COOLDOWN_MS = 30000;
 const clean = (n) => String(n).replace(/[^0-9]/g, '');
 const NUMBER = clean(config.number);
+let OWN_NUMBER = ''; // this session's own phone number, set on connect (sock.user.id)
 const OWNER_NUMBER_LIST = String(process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || '').split(/[ ,;]+/).map(clean).filter(Boolean);
 // STRICT owner list: only the configured OWNER NUMBER(s). The bot session's
 // own number (NUMBER) is deliberately NOT here — a session on any other
@@ -607,6 +608,21 @@ async function refreshBotMode() {
         }
     } catch {}
 }
+
+// Session-alive heartbeat for the admin panel: a connected session
+// writes its own number's last-seen timestamp to MongoDB every 60s, so
+// the panel can tell a working session from a logged-out one (a dead
+// session stops writing and its heartbeat goes stale). Keyed by the
+// session's own phone number (from the connected socket, not config),
+// so it matches the Mega file name. Only written while connected
+// (OWN_NUMBER is empty until the socket connects). Fire-and-forget,
+// never throws, never changes the session's enabled state.
+async function writeSessionAlive() {
+    if (!dbOn() || !OWN_NUMBER) return;
+    try { await Setting.findOneAndUpdate({ key: `sessionAlive:${OWN_NUMBER}` }, { value: Date.now() }, { upsert: true }); } catch {}
+}
+const sessionAliveTimer = setInterval(() => { void writeSessionAlive(); }, 60000);
+sessionAliveTimer.unref?.();
 
 async function setBotMode(mode) {
     BOT_MODE = ['self', 'inbox', 'group', 'both'].includes(mode) ? mode : 'self';
@@ -2057,6 +2073,7 @@ async function start() {
             pairRequested = false;
             pairAttempts = 0;
             console.log(`${SESSION_LABEL} ✅ Connected: ${sock.user?.id || 'WhatsApp account'}`);
+            OWN_NUMBER = String(sock.user?.id || sock.user?.jid || '').split(':')[0].replace(/[^0-9]/g, '');
             const accountFingerprint = crypto.createHash('sha256')
                 .update(String(sock.user?.id || sock.user?.jid || 'unknown-account').split(':')[0])
                 .digest('hex').slice(0, 16);

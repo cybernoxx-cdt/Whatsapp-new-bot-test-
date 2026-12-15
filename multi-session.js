@@ -75,6 +75,13 @@ const lastHeartbeat = new Map();
 // outcomes into ONE summary line (see recordCleanupOutcome).
 const deadMegaTimestamps = new Map();
 const megaSpawnedNumbers = new Set();
+// Indices stopped by the admin panel (toggle OFF or delete) via the
+// discovery enforcement pass. The worker's exit handler checks this
+// set and does NOT restart them — otherwise killing the worker would
+// just respawn the session the owner just turned off. A re-enable (or
+// a re-pair) lets the next discovery start the number again, because
+// the stop removed it from `sessions` and `megaSpawnedNumbers`.
+const stoppedByAdmin = new Set();
 let nextMegaIndex = MEGA_DISCOVERED_MIN_INDEX;
 let pluginCount = 0;
 const pendingCleanup = { cleaned: 0, failed: 0, skipped: 0 };
@@ -182,6 +189,33 @@ function megaLogin() {
     }));
 }
 
+// Stop a running Mega-discovered session because the admin panel
+// turned it OFF or deleted it (discovery enforcement pass). Kills the
+// worker, removes the session from the running set so discovery can
+// start it again if it is re-enabled or re-paired, and marks the index
+// in `stoppedByAdmin` so the worker's exit handler does NOT restart
+// it and does NOT trigger Mega cleanup. Never throws. The `number` is
+// the session's phone digits; `reason` is 'disabled' or 'file-gone'.
+function stopMegaSession(index, number, reason) {
+    const digits = String(number || '').replace(/[^0-9]/g, '');
+    const at = sessions.findIndex(s => s.index === index);
+    if (at === -1) return;
+    const session = sessions[at];
+    sessions.splice(at, 1);
+    if (digits) megaSpawnedNumbers.delete(digits);
+    status.delete(index);
+    restartCounts.delete(index);
+    lastHeartbeat.delete(index);
+    startedAt.delete(index);
+    stoppedByAdmin.add(index);
+    const child = children.get(index);
+    if (child && child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGTERM'); } catch {}
+    }
+    logSession(index, `🛑 Session stopped from admin panel (${reason === 'disabled' ? 'turned off' : 'session file deleted'}).`);
+    reportStatus();
+}
+
 async function runMegaDiscovery() {
     if (shuttingDown) return;
     try {
@@ -217,6 +251,12 @@ async function runMegaDiscovery() {
                 launch(session);
             },
             log: (message) => console.log(message),
+            // Enforcement: the running Mega sessions, so discovery can
+            // stop any that were turned OFF or deleted in the admin panel.
+            runningMegaSessions: sessions
+                .filter(s => s.index >= MEGA_DISCOVERED_MIN_INDEX)
+                .map(s => ({ number: String(s.number || '').replace(/[^0-9]/g, ''), index: s.index })),
+            stopSession: (index, number, reason) => stopMegaSession(index, number, reason),
         });
     } catch (error) {
         console.log('[MEGA-AUTO] Discovery run failed:', error?.message || error);
@@ -348,6 +388,16 @@ function launch(session) {
         lastHeartbeat.delete(session.index);
         status.set(session.index, 'stopped');
         if (shuttingDown) return;
+        // Stopped by the admin panel (toggle OFF or delete) via the
+        // discovery enforcement pass: do NOT restart, do NOT trigger
+        // Mega cleanup (the file is either still there for a toggle, or
+        // already deleted by the panel). A re-enable/re-pair lets the
+        // next discovery start the number again.
+        if (stoppedByAdmin.has(session.index)) {
+            stoppedByAdmin.delete(session.index);
+            reportStatus();
+            return;
+        }
         // Exit code 78 is emitted directly by index.js for terminal WhatsApp
         // authentication failures. This is more reliable than parsing child logs,
         // which can be split across stdout chunks or lost during process shutdown.
