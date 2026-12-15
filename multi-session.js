@@ -75,6 +75,11 @@ const lastHeartbeat = new Map();
 // outcomes into ONE summary line (see recordCleanupOutcome).
 const deadMegaTimestamps = new Map();
 const megaSpawnedNumbers = new Set();
+// Numbers whose Mega file was absent in the previous discovery run
+// (for the file-gone enforcement: a session is only stopped on the
+// SECOND consecutive absence, so one transient empty listing cannot
+// mass-kill healthy sessions). Persisted across runs in this process.
+const megaAbsentNumbers = new Set();
 // Indices stopped by the admin panel (toggle OFF or delete) via the
 // discovery enforcement pass. The worker's exit handler checks this
 // set and does NOT restart them — otherwise killing the worker would
@@ -143,15 +148,50 @@ async function getMegaSetting() {
     try {
         const { default: mongoose } = await import('mongoose');
         const connected = await ensureMongo(mongoose, uri);
-        if (!connected) {
-            console.log('[MEGA-AUTO] MongoDB unreachable; Mega Auto Session Start stays OFF.');
-            return false;
-        }
-        return await readMegaAutoStart(mongoose);
+        if (!connected) return megaAutoStartFallback();
+        const value = await readMegaAutoStart(mongoose);
+        cacheMegaAutoStart(value);
+        return value;
     } catch (error) {
-        console.log('[MEGA-AUTO] Could not read the megaAutoStart setting:', error?.message || error, '; staying OFF.');
+        console.log('[MEGA-AUTO] Could not read the megaAutoStart setting:', error?.message || error, '; using fallback.');
+        return megaAutoStartFallback();
+    }
+}
+
+// Fallback for megaAutoStart when MongoDB is unreachable (bad auth,
+// network drop): without it, discovery never runs and every Mega
+// session stays down even though the secret slots recovered. Order:
+// the MEGA_AUTOSTART env var if set, else the last-known-good value
+// cached to runtime/mega-autostart.json, else ON — the owner's
+// auto-start is on and the sessions should keep running while Mongo
+// is down (the admin panel cannot be used then anyway). Loud log so
+// the fallback is visible in the run.
+function megaAutoStartFallback() {
+    const env = String(process.env.MEGA_AUTOSTART || '').trim().toLowerCase();
+    if (['1', 'true', 'on', 'yes'].includes(env)) {
+        console.log('[MEGA-AUTO] MongoDB unreachable; Mega Auto Session Start ON (MEGA_AUTOSTART env).');
+        return true;
+    }
+    if (['0', 'false', 'off', 'no'].includes(env)) {
+        console.log('[MEGA-AUTO] MongoDB unreachable; Mega Auto Session Start OFF (MEGA_AUTOSTART env).');
         return false;
     }
+    try {
+        const cached = JSON.parse(fs.readFileSync(path.resolve('runtime', 'mega-autostart.json'), 'utf8'));
+        if (typeof cached?.megaAutoStart === 'boolean') {
+            console.log('[MEGA-AUTO] MongoDB unreachable; Mega Auto Session Start ' + (cached.megaAutoStart ? 'ON' : 'OFF') + ' (cached).');
+            return cached.megaAutoStart;
+        }
+    } catch {}
+    console.log('[MEGA-AUTO] MongoDB unreachable and no cached setting; Mega Auto Session Start ON (default — fix the MongoDB password to restore the panel toggle).');
+    return true;
+}
+
+function cacheMegaAutoStart(value) {
+    try {
+        fs.mkdirSync(path.resolve('runtime'), { recursive: true });
+        fs.writeFileSync(path.resolve('runtime', 'mega-autostart.json'), JSON.stringify({ megaAutoStart: !!value, at: Date.now() }));
+    } catch {}
 }
 
 // Per-session ON/OFF (admin panel on the pair site): a session whose
@@ -257,6 +297,7 @@ async function runMegaDiscovery() {
                 .filter(s => s.index >= MEGA_DISCOVERED_MIN_INDEX)
                 .map(s => ({ number: String(s.number || '').replace(/[^0-9]/g, ''), index: s.index })),
             stopSession: (index, number, reason) => stopMegaSession(index, number, reason),
+            absentNumbers: megaAbsentNumbers,
         });
     } catch (error) {
         console.log('[MEGA-AUTO] Discovery run failed:', error?.message || error);

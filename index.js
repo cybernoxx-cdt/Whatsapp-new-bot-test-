@@ -938,12 +938,21 @@ let CURRENT_SRC = '';
 
 async function getSavedSession() {
     if (!dbOn()) return null;
-    const st = await Session.findOne({ sessionId: SESSION_KEY });
-    // saveSession stores an encryption envelope ({__encrypted|__plaintext}),
-    // not a raw filename map; accept both (legacy raw docs included).
-    const data = st?.data;
-    const usable = data && (data['creds.json'] || data.__encrypted || data.__plaintext);
-    return usable ? st : null;
+    try {
+        const st = await Session.findOne({ sessionId: SESSION_KEY });
+        // saveSession stores an encryption envelope ({__encrypted|__plaintext}),
+        // not a raw filename map; accept both (legacy raw docs included).
+        const data = st?.data;
+        const usable = data && (data['creds.json'] || data.__encrypted || data.__plaintext);
+        return usable ? st : null;
+    } catch (e) {
+        // A MongoDB query throwing here (Atlas blip, Mongoose buffer
+        // timeout after a mid-run drop) must not become an unhandled
+        // rejection that kills the worker — fall back to the config
+        // sessionId instead.
+        console.log(`${SESSION_LABEL} ⚠️ Could not read saved session from MongoDB (${e.message}) — using config sessionId.`);
+        return null;
+    }
 }
 
 async function restoreSession(st) {
@@ -2254,8 +2263,11 @@ if (config.sessionId && (!saved || saved.src !== wantedSrc)) {
     } catch (e) {
         console.log(`${SESSION_LABEL} ❌ Configured session is invalid:`, e.message);
         // Do not silently fall back to a different MongoDB account/session.
-        // The supervisor will restart this worker and keep the failure visible.
-        process.exit(1);
+        // A bad SESSION_ID secret can never heal by restarting, so exit 78
+        // (terminal auth failure): the supervisor stops this session and
+        // logs it as logged_out instead of restart-looping it forever.
+        // A re-pair / corrected secret is the only remedy.
+        process.exit(78);
     }
 }
 if (!haveSession && saved) {
@@ -2264,7 +2276,7 @@ if (!haveSession && saved) {
 }
 if (!haveSession) {
     console.log(`${SESSION_LABEL} ❌ No usable auth session found. Refusing to start an unlinked socket.`);
-    process.exit(1);
+    process.exit(78);
 }
 
 await loadSettings();
