@@ -79,14 +79,22 @@ export default {
         };
 
         // ---- Tier 1: Elaina native core ----
+        // TEST 3 forwards the bot's own TEST 1 message — NEVER the invoking
+        // command (m). Forwarding m re-sends `.testall` as a fromMe message,
+        // and the dispatcher treats every fromMe message as owner
+        // (index.js:1562), so .testall would run again and again forever.
+        // That loop (45 messages + a video download per run) is also the
+        // likely cause of the session logout on 2026-12-15 ~00:30.
+        let test1Sent = null;
         await send(1, 'Plain text + quote', async () => {
-            await sock.sendMessage(jid, { text: 'TEST 1 — Plain text + quote' }, { quoted: m });
+            test1Sent = await sock.sendMessage(jid, { text: 'TEST 1 — Plain text + quote' }, { quoted: m });
         });
         await send(2, 'Mentions (manual)', async () => {
             await sock.sendMessage(jid, { text: `TEST 2 — Mentions @${ownerNum}`, mentions: [ownerJid] });
         });
         await send(3, 'Forward', async () => {
-            await sock.sendMessage(jid, { forward: m });
+            if (!test1Sent) throw new Error('no TEST 1 message to forward (test 1 failed)');
+            await sock.sendMessage(jid, { forward: test1Sent });
         });
         await send(4, 'Link preview + externalAdReply', async () => {
             // Explicit URL always — Elaina substitutes its npm page when omitted.
