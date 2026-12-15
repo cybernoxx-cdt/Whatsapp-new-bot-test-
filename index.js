@@ -1645,16 +1645,17 @@ async function executeCommand(sock, m) {
         if (!['self', 'inbox', 'group', 'both'].includes(nextMode)) {
             // Beautiful mode card — no boxes, `code` + **bold**, Zero MD style —
             // plus BUTTONS (his instruction, 2026-12-15): the four modes as
-            // quick replies on one MB.Button message, no native list/menu.
+            // quick replies on ONE MB.Button message, no native list/menu.
+            // EVERYTHING in one message (his instruction, 2026-12-15): the
+            // card text lives in the Button body — no separate card message.
             // The classic list is kept only as the fallback if the button
             // send throws (the buttons render in the self-chat; the list
             // also renders there, so either way he can tap a mode).
-            const card = `✨ *Zero MD — Mode Config*\n\n📌 *Current Mode:* \`${modeNames[BOT_MODE]}\`\n\n*Pick a mode below:*\n• *Public* — \`Everyone, everywhere\`\n• *Private* — \`Owner only\`\n• *Groups Only* — \`Groups only\`\n• *Inbox Only* — \`Inbox only\`\n\n▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱`;
-            try { await sock.sendMessage(jid, { text: card }, { quoted: m }); } catch {}
+            const cardBody = `📌 *Current Mode:* \`${modeNames[BOT_MODE]}\`\n\n*Pick a mode below:*\n• *Public* — \`Everyone, everywhere\`\n• *Private* — \`Owner only\`\n• *Groups Only* — \`Groups only\`\n• *Inbox Only* — \`Inbox only\``;
             try {
                 const modeButtons = new B.MB.Button(sock)
                     .setTitle('✨ Zero MD — Mode Config')
-                    .setBody('👇 Tap a mode below.')
+                    .setBody(cardBody)
                     .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
                     .addReply('🌍 Public', `${prefix}mode both`)
                     .addReply('🔒 Private', `${prefix}mode self`)
@@ -1662,7 +1663,9 @@ async function executeCommand(sock, m) {
                     .addReply('📥 Inbox Only', `${prefix}mode inbox`);
                 await modeButtons.send(jid, { quoted: m });
             } catch (e) {
-                console.log('[MODE] Buttons failed, falling back to list:', e.message);
+                console.log('[MODE] Buttons failed, falling back to card + list:', e.message);
+                const card = `✨ *Zero MD — Mode Config*\n\n${cardBody}\n\n▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱`;
+                try { await sock.sendMessage(jid, { text: card }, { quoted: m }); } catch {}
                 try {
                     await sock.sendMessage(jid, {
                         text: '👇 Choose a mode from the list below.',

@@ -101,243 +101,6 @@ async function prepareVideo(buffer, secondsHint) {
   } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
 
-// ---- Status song: the song comes from the .song API (ShaggyTech) ----
-// .upstatus <song name> searches YouTube, takes the FIRST result (no
-// selection menu — his instruction), downloads the mp3, and posts it as
-// a video status: photo + song, video + song, or (no reply) the song's
-// thumbnail cover + song. The caption is the song title. The video is
-// built with FFmpeg, then split at 90s by prepareVideo like any video.
-const SHAGGY_API_BASE = 'https://free.shaggytech.online/api/proxy/v1/yt';
-const SHAGGY_API_KEY = process.env.SHAGGY_API_KEY || process.env.SHAGGYTECH_API_KEY || '';
-const MAX_SONG_BYTES = 120 * 1024 * 1024;
-
-function walk(value, visit, seen = new Set()) {
-  if (!value || typeof value !== 'object' || seen.has(value)) return;
-  seen.add(value);
-  visit(value);
-  if (Array.isArray(value)) value.forEach(v => walk(v, visit, seen));
-  else Object.values(value).forEach(v => walk(v, visit, seen));
-}
-const cleanText = (v, max = 160) => String(v ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
-
-async function shaggyApi(endpoint, params) {
-  if (!SHAGGY_API_KEY) throw new Error('The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
-  const url = new URL(SHAGGY_API_BASE + '/' + endpoint);
-  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-  url.searchParams.set('api_key', SHAGGY_API_KEY);
-  const response = await fetch(url, {
-    headers: { accept: 'application/json, audio/*, video/*, application/octet-stream', 'user-agent': 'Zero-MD/1.0' },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(endpoint === 'search' ? 35000 : 90000),
-  });
-  if (!response.ok) throw new Error('ShaggyTech API HTTP ' + response.status);
-  const type = (response.headers.get('content-type') || '').toLowerCase();
-  if (type.includes('json') || type.includes('text/plain')) {
-    const raw = await response.text();
-    let data;
-    try { data = JSON.parse(raw); } catch { throw new Error('The API did not return a valid JSON response.'); }
-    if (data?.success === false || data?.result?.success === false || data?.status === false) {
-      throw new Error(cleanText(data.message || data.error || data.result?.message || 'API request failed', 220));
-    }
-    return { data, buffer: null };
-  }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (!buffer.length || buffer.length > MAX_SONG_BYTES) throw new Error('The API media exceeds the size limit.');
-  return { data: null, buffer };
-}
-
-function parseSearchResults(payload) {
-  const found = [];
-  walk(payload, item => {
-    if (Array.isArray(item)) return;
-    const title = item.title || item.name || item.videoTitle;
-    const id = item.videoId || item.video_id || item.id;
-    const rawThumb = item.thumbnail || item.thumbnail_url || item.thumbnailUrl || item.image || item.cover || item.thumbnails;
-    const thumbnail = Array.isArray(rawThumb) ? (rawThumb.at(-1)?.url || rawThumb.at(-1)) : (typeof rawThumb === 'object' && rawThumb ? rawThumb.url || rawThumb.src : rawThumb);
-    const raw = item.url || item.link || item.video_url || item.videoUrl || item.watchUrl;
-    let url = null;
-    if (typeof raw === 'string' && /^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(raw)) url = raw;
-    if (!url && typeof id === 'string' && /^[\w-]{11}$/.test(id)) url = 'https://www.youtube.com/watch?v=' + id;
-    if (title && url) found.push({
-      title: cleanText(title, 160),
-      channel: cleanText(item.channel || item.author || item.uploader || item.artist || 'YouTube', 70),
-      duration: cleanText(item.duration || item.length || item.timestamp || '', 20),
-      thumbnail: typeof thumbnail === 'string' && /^https:\/\//i.test(thumbnail) ? thumbnail : '',
-      url,
-    });
-  });
-  return [...new Map(found.map(v => [v.url, v])).values()].slice(0, 10);
-}
-
-function isAudioBuffer(buffer) {
-  if (!buffer || buffer.length < 12) return false;
-  if (buffer.toString('ascii', 0, 3) === 'ID3') return true;
-  if (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0) return true; // mp3 frame sync
-  if (buffer.toString('ascii', 4, 8) === 'ftyp') return true; // m4a
-  return false;
-}
-function isImageBuffer(buffer) {
-  if (!buffer || buffer.length < 4) return false;
-  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return true; // jpeg
-  if (buffer[0] === 0x89 && buffer.toString('ascii', 1, 4) === 'PNG') return true;
-  if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') return true;
-  return false;
-}
-
-async function downloadSongMp3(sourceUrl) {
-  const result = await shaggyApi('mp3', { url: sourceUrl });
-  if (result.buffer) {
-    if (isImageBuffer(result.buffer) || !isAudioBuffer(result.buffer)) throw new Error('The API returned a file that is not a valid audio file.');
-    return result.buffer;
-  }
-  // Find the real download URL (same scoring as yt.js: download keys win,
-  // thumbnails/ytimg never count — a thumbnail as "audio" would be silent).
-  const downloadKey = /^(download_?url|download|direct_?url|file_?url|media_?url)$/i;
-  const imageKey = /^(thumbnail|thumbnail_?url|image|image_?url|cover|cover_?url|poster|poster_?url|banner|thumb|img)$/i;
-  const imageExt = /\.(?:jpe?g|png|webp|gif|bmp|svg|avif|jfif)(?:$|[?#])/i;
-  const mediaExt = /\.(?:mp3|m4a|aac|ogg|opus|wav|flac)(?:$|[?#])/i;
-  const urls = [];
-  walk(result.data, item => {
-    if (Array.isArray(item)) return;
-    for (const [key, value] of Object.entries(item)) {
-      if (typeof value !== 'string' || !/^https:\/\//i.test(value)) continue;
-      let u;
-      try { u = new URL(value); } catch { continue; }
-      if (u.protocol !== 'https:') continue;
-      if (imageKey.test(key)) continue;
-      if (/ytimg\.com$/i.test(u.hostname)) continue;
-      if (imageExt.test(u.pathname + u.search)) continue;
-      let score = 0;
-      if (mediaExt.test(u.pathname + u.search)) score += 5;
-      if (downloadKey.test(key)) score += 3;
-      else if (/^(url|link)$/i.test(key)) score += 1;
-      urls.push({ value: u.toString(), score });
-    }
-  });
-  urls.sort((a, b) => b.score - a.score);
-  const link = urls[0]?.value;
-  if (!link) throw new Error('No audio download URL found in the API response.');
-  const response = await fetch(link, {
-    headers: { accept: 'audio/*,application/octet-stream,*/*', 'user-agent': 'Mozilla/5.0 ZeroMD/1.0' },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(180000),
-  });
-  if (!response.ok) throw new Error('Audio host HTTP ' + response.status);
-  const type = (response.headers.get('content-type') || '').toLowerCase();
-  if (type.includes('text/html') || type.includes('json')) throw new Error('Audio host returned a webpage instead of audio.');
-  if (type.startsWith('image/')) throw new Error('Audio host returned an image instead of audio.');
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.length < 128) throw new Error('Downloaded audio file is invalid.');
-  if (isImageBuffer(buffer) || !isAudioBuffer(buffer)) throw new Error('The download link returned a file that is not a valid audio file.');
-  return buffer;
-}
-
-async function searchFirstSong(query) {
-  const response = await shaggyApi('search', { q: query });
-  if (!response.data) throw new Error('Search API returned media instead of JSON.');
-  const results = parseSearchResults(response.data);
-  if (!results.length) throw new Error('No song found for "' + query + '". Try another name.');
-  return results[0]; // first result, no selection — his instruction
-}
-
-async function getFfmpeg() {
-  const mod = await import('ffmpeg-static');
-  const ffmpeg = mod.default || mod.path;
-  if (!ffmpeg) throw new Error('FFmpeg unavailable for status video.');
-  return ffmpeg;
-}
-function ffmpegRun(ffmpeg, args) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    let err = '';
-    child.stderr.on('data', d => { err = (err + d.toString()).slice(-4000); });
-    child.once('error', reject);
-    child.once('close', code => resolve({ code, err }));
-  });
-}
-function probeDuration(stderrText) {
-  const m = String(stderrText || '').match(/Duration: (\d+):(\d+):([\d.]+)/);
-  return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0;
-}
-const SONG_VIDEO_FILTER = "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,format=yuv420p";
-
-// Photo + song: the photo loops for the song's length, as a 1080x1920 video.
-async function makePhotoSongVideo(imageBuffer, audioBuffer) {
-  const ffmpeg = await getFfmpeg();
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zero-status-song-'));
-  try {
-    const image = path.join(dir, 'cover.jpg');
-    const audio = path.join(dir, 'song.mp3');
-    const output = path.join(dir, 'song-video.mp4');
-    await fs.writeFile(image, imageBuffer);
-    await fs.writeFile(audio, audioBuffer);
-    const audioSeconds = probeDuration((await ffmpegRun(ffmpeg, ['-i', audio])).err);
-    if (!audioSeconds || audioSeconds <= 0) throw new Error('Could not read the song length.');
-    const seconds = Math.min(audioSeconds, 600);
-    const enc = await ffmpegRun(ffmpeg, ['-y', '-v', 'error', '-loop', '1', '-framerate', '30', '-i', image,
-      '-i', audio, '-t', String(seconds),
-      '-vf', SONG_VIDEO_FILTER,
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac', '-b:a', '160k', '-ar', '44100', '-shortest', '-movflags', '+faststart', output]);
-    if (enc.code !== 0) throw new Error('Song video encode failed: ' + enc.err.slice(-200));
-    return { buffer: await fs.readFile(output), seconds };
-  } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
-}
-
-// Video + song: keep the video, replace its audio with the song.
-async function mergeVideoAudio(videoBuffer, audioBuffer) {
-  const ffmpeg = await getFfmpeg();
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zero-status-song-'));
-  try {
-    const video = path.join(dir, 'input.mp4');
-    const audio = path.join(dir, 'song.mp3');
-    const output = path.join(dir, 'merged.mp4');
-    await fs.writeFile(video, videoBuffer);
-    await fs.writeFile(audio, audioBuffer);
-    const videoSeconds = probeDuration((await ffmpegRun(ffmpeg, ['-i', video])).err);
-    const audioSeconds = probeDuration((await ffmpegRun(ffmpeg, ['-i', audio])).err);
-    if (!videoSeconds || !audioSeconds) throw new Error('Could not read the video/song length.');
-    const seconds = Math.min(videoSeconds, audioSeconds);
-    const enc = await ffmpegRun(ffmpeg, ['-y', '-v', 'error', '-i', video, '-i', audio,
-      '-map', '0:v:0', '-map', '1:a:0', '-t', String(seconds),
-      '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-ar', '44100', '-shortest', '-movflags', '+faststart', output]);
-    if (enc.code !== 0) throw new Error('Song merge failed: ' + enc.err.slice(-200));
-    return { buffer: await fs.readFile(output), seconds };
-  } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
-}
-
-// Song only (no reply media): the song's thumbnail as the cover image.
-async function fetchThumbnail(thumbnailUrl) {
-  const res = await fetch(thumbnailUrl, {
-    headers: { 'user-agent': 'Mozilla/5.0 ZeroMD/1.0' },
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!res.ok) return null;
-  const buf = Buffer.from(await res.arrayBuffer());
-  return isImageBuffer(buf) ? buf : null;
-}
-
-// Song only, no usable thumbnail: a dark background + song.
-async function makeColorSongVideo(audioBuffer) {
-  const ffmpeg = await getFfmpeg();
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zero-status-song-'));
-  try {
-    const audio = path.join(dir, 'song.mp3');
-    const output = path.join(dir, 'song-video.mp4');
-    await fs.writeFile(audio, audioBuffer);
-    const audioSeconds = probeDuration((await ffmpegRun(ffmpeg, ['-i', audio])).err);
-    if (!audioSeconds || audioSeconds <= 0) throw new Error('Could not read the song length.');
-    const seconds = Math.min(audioSeconds, 600);
-    const enc = await ffmpegRun(ffmpeg, ['-y', '-v', 'error',
-      '-f', 'lavfi', '-i', 'color=c=0x111111:s=1080x1920:d=' + String(seconds),
-      '-i', audio, '-t', String(seconds),
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac', '-b:a', '160k', '-ar', '44100', '-shortest', '-movflags', '+faststart', output]);
-    if (enc.code !== 0) throw new Error('Song video encode failed: ' + enc.err.slice(-200));
-    return { buffer: await fs.readFile(output), seconds };
-  } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
-}
-
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 function unwrap(message) {
   let current = message || {};
@@ -476,7 +239,7 @@ function titleFrom(args) {
 }
 export default {
   name: 'upstatus', aliases: ['ups', 'statusup'],
-  desc: 'Upload a status with a song (first search result, no selection) or a plain photo/video',
+  desc: 'Upload a replied photo/video to WhatsApp Status with a title',
   ownerOnly: true,
   async run(ctx) {
     const { sock, jid, m, args, reply, isOwner, isSudo, config } = ctx;
@@ -485,52 +248,23 @@ export default {
     if (!isOwner && !isSudo) return;
     const context = getContext(m?.message);
     const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
-    // Args = the SONG name. No args + no reply media = usage.
-    const query = titleFrom(args);
-    if (!media && !query) return reply('📤 *STATUS UPLOADER*\n\n🎵 *With a song:* add the song name — the first result is used, no selection needed.\n`.upstatus lelena` (reply to a photo/video)\n`.upstatus kuddah` (no reply = song cover + song)\n\n🖼️ *No song:* reply to a photo/video with no text.');
-    if (media?.type === 'document') return reply('❌ This document is not an image/video. A PDF or other document cannot be uploaded as a photo/video status.');
+    if (!media) return reply('📤 *STATUS UPLOADER*\n\nReply to a photo/video and send the command with a title.\n\nExamples:\n.upstatus My New Photo\n.upstatus Night Vibes 🌙\n\nImage/video files sent as documents are also supported.');
+    if (media.type === 'document') return reply('❌ This document is not an image/video. A PDF or other document cannot be uploaded as a photo/video status.');
+    const title = titleFrom(args);
     try {
       await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
+      const buffer = await download(media.node, media.downloadType || media.type);
+      const mime = String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4'));
+      const caption = title ? { caption: title } : {};
       const owners = config?.owners || [];
       const viewers = await getViewers(sock, owners);
       if (!viewers.length) {
         throw new Error('No Status audience found yet (no synced contacts or groups). Add the bot to a group or chat with contacts first, then try again.');
       }
-      let kind = media?.type || null; // 'image' | 'video' | null
-      let mime = media ? String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4')) : 'video/mp4';
-      let title = '';
-      let parts;
-      if (query) {
-        // Song flow: search, take the FIRST result, download the mp3,
-        // build a video with it — no selection menu anywhere.
-        const song = await searchFirstSong(query);
-        const audio = await downloadSongMp3(song.url);
-        title = song.title + (song.channel ? ' — ' + song.channel : '');
-        let videoBuffer;
-        let videoSeconds;
-        if (media?.type === 'image') {
-          const imageBuffer = await download(media.node, media.downloadType || media.type);
-          ({ buffer: videoBuffer, seconds: videoSeconds } = await makePhotoSongVideo(imageBuffer, audio));
-        } else if (media?.type === 'video') {
-          const videoBufferIn = await download(media.node, media.downloadType || media.type);
-          ({ buffer: videoBuffer, seconds: videoSeconds } = await mergeVideoAudio(videoBufferIn, audio));
-        } else {
-          let cover = null;
-          if (song.thumbnail) cover = await fetchThumbnail(song.thumbnail).catch(() => null);
-          if (cover) ({ buffer: videoBuffer, seconds: videoSeconds } = await makePhotoSongVideo(cover, audio));
-          else ({ buffer: videoBuffer, seconds: videoSeconds } = await makeColorSongVideo(audio));
-        }
-        kind = 'video';
-        parts = await prepareVideo(videoBuffer, videoSeconds);
-      } else {
-        // Plain upload (no song), same as before.
-        const buffer = await download(media.node, media.downloadType || media.type);
-        const seconds = Number(media.node.seconds || 0);
-        parts = media.type === 'video'
-          ? await prepareVideo(buffer, seconds)
-          : [{ buffer }];
-      }
-      const caption = title ? { caption: title } : {};
+      const seconds = Number(media.node.seconds || 0);
+      const parts = media.type === 'video'
+        ? await prepareVideo(buffer, seconds)
+        : [{ buffer }];
       // ONE send for the whole audience per part (the old code sent one
       // status per 120-person chunk, i.e. duplicate statuses). Only an
       // EMFILE/ENFILE error splits the audience in halves, and every
@@ -580,7 +314,7 @@ export default {
       };
       for (let i = 0; i < parts.length; i++) {
         const part = parts[i];
-        const partPayload = kind === 'image'
+        const partPayload = media.type === 'image'
           ? { image: part.buffer, mimetype: mime, ...caption }
           : { video: part.buffer, mimetype: 'video/mp4', gifPlayback: false,
               jpegThumbnail: part.jpegThumbnail, width: part.width, height: part.height, seconds: part.seconds,
@@ -614,6 +348,3 @@ export default {
     }
   }
 };
-
-// Named exports for testing only — the loader reads .default.
-export { searchFirstSong, downloadSongMp3, makePhotoSongVideo, mergeVideoAudio, makeColorSongVideo, parseSearchResults, isAudioBuffer, isImageBuffer };
