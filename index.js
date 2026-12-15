@@ -112,6 +112,7 @@ const OWNER_NUMBER_LIST = String(process.env.OWNER_NUMBERS || process.env.OWNER_
 // sufficient — including on the session that runs on the owner number
 // itself (there, NUMBER is the owner number, so it matches).
 const OWNERS = [...new Set([...(config.owners || []).map(clean), ...OWNER_NUMBER_LIST].filter(Boolean))];
+let OWN_NUMBER = ''; // this session's own phone number, set on connect (sock.user.id)
 const MONGODB_URI = config.mongodbUri;
 const SESSION_KEY = config.sessionKey;
 const AUDIO_URL = String(config.audioUrl || '').trim();
@@ -460,6 +461,21 @@ const Setting = mongoose.models.Setting || mongoose.model('Setting', new mongoos
 }, { collection: 'settings', autoIndex: true }));
 const SETTINGS_FILE = './data/settings.json';
 const dbOn = () => mongoose.connection.readyState === 1;
+
+// Session-alive heartbeat for the admin panel (NOT Mega auto-start —
+// the bot does not start sessions from Mega any more). While this
+// session is connected, write `sessionAlive:<own-number>` to the
+// MongoDB `settings` collection every 60s so the pair site's admin
+// panel can show which sessions are non-logout (active) and which
+// have gone quiet. Harmless when MongoDB is down (dbOn() is false).
+async function writeSessionAlive() {
+    // (OWN_NUMBER is empty until the socket connects). Fire-and-forget,
+    // never throws.
+    if (!dbOn() || !OWN_NUMBER) return;
+    try { await Setting.findOneAndUpdate({ key: `sessionAlive:${OWN_NUMBER}` }, { value: Date.now() }, { upsert: true }); } catch {}
+}
+const sessionAliveTimer = setInterval(() => { void writeSessionAlive(); }, 60000);
+sessionAliveTimer.unref?.();
 let CALL_ON = config.autoCallDefault;
 let ALWAYS_OFFLINE = true;
 const ALWAYS_OFFLINE_KEY = `alwaysOffline:${SESSION_KEY}`;
@@ -2066,6 +2082,7 @@ async function start() {
             pairRequested = false;
             pairAttempts = 0;
             console.log(`${SESSION_LABEL} ✅ Connected: ${sock.user?.id || 'WhatsApp account'}`);
+            OWN_NUMBER = String(sock.user?.id || sock.user?.jid || '').split(':')[0].replace(/[^0-9]/g, '');
             const accountFingerprint = crypto.createHash('sha256')
                 .update(String(sock.user?.id || sock.user?.jid || 'unknown-account').split(':')[0])
                 .digest('hex').slice(0, 16);
