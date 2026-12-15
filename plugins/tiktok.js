@@ -417,7 +417,7 @@ async function deliver(ctx, flow, index, format) {
 
 const tiktokPlugin = {
   name: 'tiktok',
-  aliases: ['tt', 'tiktokdl', 'ttdl'],
+  aliases: ['tt', 'ts', 'tiktokdl', 'ttdl'],
   desc: 'Search TikTok and download video HD / no-watermark / audio / voice note / document',
   category: 'download',
   ownerOnly: false,

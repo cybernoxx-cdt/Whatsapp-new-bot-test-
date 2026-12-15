@@ -1,7 +1,9 @@
 // Zero MD — Facebook video download (ShaggyTech social API).
 //
-// .fb <facebook video URL> → detail card → quality (SD/HD) → delivery card
-//                             (Video / Audio / Voice Note / Document).
+// .fb <facebook video URL> → detail card → four direct options:
+//                             SD / HD / Audio / Voice Note (one card, one tap).
+//                             Audio + Voice Note extract the track from the
+//                             best quality (HD when available) via ffmpeg.
 //
 // SECOND-TAP SAFE BY DESIGN (see SECOND-TAP-AUDIT.md): one stable flowId per
 // flow, created once at fetch and kept across every stage transition. Flow
@@ -274,7 +276,7 @@ function isFacebookUrl(value) {
 const fbHelpText = (ctx) => [
   '╭━━━〔 📘 ' + boldFont('ZERO MD FACEBOOK') + ' 〕━━━╮', '',
   '🔗 *Download:* `' + ctx.prefix + 'fb <facebook video URL>`', '',
-  '🎬 *On the detail card:* pick SD or HD, then Video / Audio / Voice Note / Document', '',
+  '🎬 *On the detail card:* SD / HD / Audio / Voice Note', '',
   '> ✦ Zero MD'
 ].join('\n');
 
@@ -322,35 +324,36 @@ async function detailCard(ctx, flow) {
   if (item.durationSec) lines.push('⏱️ *Time:* ' + fmtDuration(item.durationSec));
   if (item.url) lines.push('🔗 *Url:* ' + item.url);
   lines.push('', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
-  const buttons = item.variants.map(v => ({ id: 'quality:' + v.quality, text: '🎬 ' + v.quality }));
+  // Four direct options on one card — no second step, no extra message.
+  const buttons = [];
+  if (item.variants.some(v => v.quality === 'SD')) buttons.push({ id: 'sd', text: '🎬 SD' });
+  if (item.variants.some(v => v.quality === 'HD')) buttons.push({ id: 'hd', text: '🎬 HD' });
+  buttons.push({ id: 'audio', text: '🎵 Audio' });
+  buttons.push({ id: 'voice', text: '🎙️ Voice Note' });
   return sendCard(ctx, flow, lines.join('\n'), buttons);
 }
 
-async function deliveryCard(ctx, flow, quality) {
-  const item = flow.item;
-  const lines = [
-    '╭━━━〔 🎬 ' + boldFont('VIDEO DELIVERY') + ' 〕━━━╮', '',
-    '🎬 *' + item.title + '*',
-    '🎞️ *Quality:* *' + quality + '*', '',
-    '👇 *Choose delivery format:*'
-  ].join('\n');
-  // Build the update from the stored snapshot so the in-flight busy flag
-  // (set by onMessage) is preserved until the finally resets it.
-  const stored = getMenuFlow(ctx, flow.flowId) || flow;
-  const next = { ...stored, stage: 'delivery', quality };
-  updateMenuFlow(ctx, flow.flowId, next);
-  const current = getSession(ctx);
-  if (current?.flowId === flow.flowId) sessions.set(sessionKey(ctx), { ...current, ...next, at: Date.now() });
-  return sendCard(ctx, { ...flow, stage: 'delivery', quality }, lines, [
-    { id: 'deliver:' + quality + ':video', text: '🎬 Video' },
-    { id: 'deliver:' + quality + ':audio', text: '🎵 Audio' },
-    { id: 'deliver:' + quality + ':voice', text: '🎙️ Voice Note' },
-    { id: 'deliver:' + quality + ':document', text: '📄 Document' }
-  ]);
+// Best quality for Audio / Voice Note (audio is extracted from the video).
+function bestQuality(flow) {
+  if (flow.item.variants.some(v => v.quality === 'HD')) return 'HD';
+  if (flow.item.variants.some(v => v.quality === 'SD')) return 'SD';
+  return flow.item.variants[0]?.quality || '';
 }
 
-async function deliver(ctx, flow, quality, format) {
+async function deliver(ctx, flow, action) {
   const item = flow.item;
+  let quality;
+  let format;
+  if (action === 'sd' || action === 'hd') {
+    quality = action.toUpperCase();
+    format = 'video';
+  } else if (action === 'audio' || action === 'voice') {
+    quality = bestQuality(flow);
+    format = action;
+  } else {
+    await ctx.reply('❌ Invalid selection.');
+    return;
+  }
   const variant = item.variants.find(v => v.quality === quality);
   if (!variant) { await ctx.reply('❌ Invalid quality selection.'); return; }
   await react(ctx, '⏳');
@@ -362,9 +365,6 @@ async function deliver(ctx, flow, quality, format) {
     if (format === 'video') {
       const video = await cachedVideo(ctx, flow, quality);
       await ctx.sock.sendMessage(ctx.jid, { video, mimetype: 'video/mp4', fileName: name + '.mp4', caption }, { quoted: ctx.m });
-    } else if (format === 'document') {
-      const video = await cachedVideo(ctx, flow, quality);
-      await ctx.sock.sendMessage(ctx.jid, { document: video, mimetype: 'video/mp4', fileName: name + '.mp4', caption }, { quoted: ctx.m });
     } else if (format === 'audio') {
       const audio = await cachedAudio(ctx, flow, quality);
       await ctx.sock.sendMessage(ctx.jid, { audio, mimetype: 'audio/mpeg', fileName: name + '.mp3', caption, ptt: false }, { quoted: ctx.m });
@@ -387,7 +387,7 @@ async function deliver(ctx, flow, quality, format) {
 const facebookPlugin = {
   name: 'fb',
   aliases: ['facebook', 'fbdl'],
-  desc: 'Download a Facebook video in SD or HD as video, audio, voice note or document',
+  desc: 'Download a Facebook video — SD, HD, Audio or Voice Note, straight from one card',
   category: 'download',
   ownerOnly: false,
 
@@ -428,26 +428,11 @@ const facebookPlugin = {
     const current = getSession(ctx);
     if (current?.flowId === flowId) sessions.set(sessionKey(ctx), { ...current, busy: true, at: Date.now() });
     try {
-      if (action.startsWith('quality:')) {
-        const quality = action.slice('quality:'.length);
-        if (!flow.item.variants.some(v => v.quality === quality)) {
-          await ctx.reply('❌ Invalid quality selection.');
-          return true;
-        }
-        await deliveryCard(ctx, flow, quality);
-        return true;
-      }
-      if (action.startsWith('deliver:')) {
-        const parts = action.split(':');
-        const quality = parts[1];
-        const format = parts[2];
-        if (!['video', 'audio', 'voice', 'document'].includes(format)) {
-          await ctx.reply('❌ Invalid format selection.');
-          return true;
-        }
-        // Session is deliberately NOT deleted after a download, so the
-        // other format (or another quality) on the same card stays tappable.
-        await deliver(ctx, flow, quality, format);
+      // Four direct options on the detail card: sd / hd / audio / voice.
+      if (['sd', 'hd', 'audio', 'voice'].includes(action)) {
+        // Session is deliberately NOT deleted after a download, so another
+        // option on the same card stays tappable.
+        await deliver(ctx, flow, action);
         return true;
       }
       return false;
