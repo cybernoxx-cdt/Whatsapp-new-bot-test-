@@ -3,7 +3,7 @@
 // generator (the user's own site). Modelled on the SHAVIYA-XMD bot's
 // .pair plugin (cybernoxx-cdt/SHAVIYA-XMD, plugins/pair.js, 62 lines):
 //   .pair <number> -> validate -> GET the pair site's code endpoint ->
-//   reply the code (formatted, then the bare code so it is easy to copy).
+//   ONE message: a `code` + **bold** card with a Copy button.
 // The SHAVIYA-XMD version called the OLD pair site
 // (.../pair/code?number=...). This one calls the CURRENT site
 // (shaviya-session-generator):
@@ -24,9 +24,13 @@
 // number instead". Owner-only: anyone else could otherwise spam
 // pairing requests for arbitrary numbers through this bot and 409-block
 // a real pairing for 3 minutes at a time.
+// Reply shape (2026-12-15): NO pair-site link anywhere in the reply,
+// everything in ONE message — the card (`` ` `` + **bold**) plus a
+// Copy button using the same nativeFlow `{text, copy}` shape as
+// .alive's "Copy Owner Number" button (proven live on Elaina 1.4.7).
+// The old bare-code second message is gone.
 
 const PAIR_SITE = 'https://shaviya-session-generator-production-a24111a5.up.railway.app';
-const PAIR_PAGE = PAIR_SITE + '/pair';
 const CODE_TIMEOUT_MS = 60000;
 
 function cleanNumber(raw) {
@@ -49,8 +53,6 @@ export default {
       return reply(
         '👾 *PAIR — GET A PAIRING CODE*\n\n' +
         '`.pair 9477xxxxxx` — get a pairing code for that number.\n\n' +
-        'Or open the pair site (code + QR):\n' +
-        PAIR_PAGE + '\n\n' +
         '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'
       );
     }
@@ -88,50 +90,46 @@ export default {
         if (res.status === 409) {
           return reply(
             '❌ *A pairing request for this number is already running.*\n\n' +
-            'Wait for it to finish (up to 3 minutes), then try again — or use the pair site:\n' +
-            PAIR_PAGE
+            'Wait for it to finish (up to 3 minutes), then try again.'
           );
         }
         if (res.status === 400) {
           return reply('❌ *Invalid phone number.* Use the full number with its country code, e.g. `.pair 9477xxxxxx`.');
         }
-        return reply(
-          '❌ *Could not retrieve the pairing code.*\n\n' +
-          'Try the pair site instead:\n' +
-          PAIR_PAGE
-        );
+        return reply('❌ *Could not retrieve the pairing code.*\n\nPlease try again in a moment.');
       }
       const code = data?.code ? String(data.code).trim() : '';
       if (!code) {
-        return reply(
-          '❌ *Could not retrieve the pairing code.*\n\n' +
-          'Try the pair site instead:\n' +
-          PAIR_PAGE
-        );
+        return reply('❌ *Could not retrieve the pairing code.*\n\nPlease try again in a moment.');
       }
 
-      await reply(
-        '👾 *SHAVIYA PAIRING CODE* ☑️\n\n' +
-        `*Your pairing code is:* \`${code}\`\n\n` +
+      // ONE message: the card + the Copy button (same nativeFlow
+      // `{text, copy}` shape as .alive's "Copy Owner Number").
+      const card =
+        '👾 *SHAVIYA PAIRING CODE*\n\n' +
+        `📱 *Number:* \`+${number}\`\n` +
+        '🔑 *Pair Code:*\n' +
+        `\`${code}\`\n\n` +
         '*How to link:*\n' +
         '1. Open WhatsApp → Linked devices → Link a device\n' +
         '2. Tap "Link with phone number instead"\n' +
         '3. Enter the code above\n\n' +
         'Your session ID will be sent to that WhatsApp account after linking. Keep it private — never share it.\n\n' +
-        'QR instead? ' + PAIR_PAGE + '\n\n' +
-        '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'
-      );
-      // Bare code on its own, so it is easy to long-press and copy
-      // (same as the SHAVIYA-XMD plugin).
-      await new Promise((r) => setTimeout(r, 1500));
-      await reply(code);
+        '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
+      const nativeFlow = [{ text: '📋 Copy Pair Code', copy: code }];
+      try {
+        await sock.sendMessage(jid, { text: card, nativeFlow }, { quoted: m });
+      } catch (error) {
+        console.warn('[PAIR CARD] Interactive card failed; sending text fallback:', error?.message || error);
+        await reply(card);
+      }
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
       const timedOut = error?.name === 'AbortError' || /aborted|timeout/i.test(error?.message || '');
       return reply(
         timedOut
-          ? '❌ *The pair site took too long to answer (60s).*\n\nTry again, or use the pair site directly:\n' + PAIR_PAGE
-          : '❌ *Error getting the pairing code.*\n\nTry the pair site directly:\n' + PAIR_PAGE
+          ? '❌ *The pair site took too long to answer (60s).*\n\nPlease try again.'
+          : '❌ *Error getting the pairing code.*\n\nPlease try again.'
       );
     }
   },
