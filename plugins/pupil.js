@@ -48,6 +48,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import sharp from 'sharp';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCarousel, carouselCard } from '../lib/carousel.js';
 
@@ -69,7 +70,7 @@ const clean = (v, n = 180) => String(v ?? '')
   .replace(/\s+/g, ' ').trim().slice(0, n);
 const bold = v => '*' + clean(v, 450) + '*';
 // Credit line used under the short download messages.
-const POWERED_BY = 'ᴩᴏᴡᴇʀᴅ ʙy ꜱᴀᴠᴇᴍᴅʀᴀ ᴅᴀᴍᴩʀɪyᴀ';
+const POWERED_BY = 'ᴩᴏᴡᴇʀᴇᴅ ʙy ꜱᴀᴠᴇɴᴅʀᴀ ᴅᴀᴍᴩʀɪyᴀ';
 
 function isPrivateOrReservedHost(hostname) {
   const host = String(hostname || '').toLowerCase();
@@ -765,24 +766,33 @@ export async function downloadVerifiedFile({
   return { ok: true, filePath: finalPath, bytes: downloadedBytes, verifiedBy, attempts };
 }
 
-// Poster as jpegThumbnail WITHOUT sharp (the old lib helper needs it):
-// only a real JPEG under the cap is used; anything else is skipped (the
-// message still sends fine).
+// Poster as jpegThumbnail, exactly like .cz: ANY image format is
+// resized to a 300x300 JPEG with sharp, so the poster always lands on
+// the document where it says MP4. The old version only accepted a raw
+// JPEG under 100 KB, so a WebP/PNG (or large) poster was silently
+// skipped and WhatsApp showed a generic MP4 icon instead.
+// A failure still only skips the thumbnail — the message sends fine.
 async function dlFetchPosterThumbnail(posterUrl, logger) {
   if (!posterUrl || typeof posterUrl !== 'string') return undefined;
   try {
     const u = new URL(posterUrl);
     if (u.protocol !== 'https:') return undefined;
     const response = await fetch(u, {
-      headers: { Accept: 'image/jpeg,image/*' },
+      headers: { Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*' },
       signal: AbortSignal.timeout(15000)
     });
     if (!response.ok) return undefined;
     const contentType = (response.headers.get('content-type') || '').toLowerCase();
-    if (!contentType.startsWith('image/jpeg')) return undefined;
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (!buffer.length || buffer.length > DL_MAX_THUMBNAIL_BYTES) return undefined;
-    return buffer;
+    if (!contentType.startsWith('image/')) return undefined;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > 8 * 1024 * 1024) return undefined;
+    const jpeg = await sharp(bytes, { failOn: 'none' })
+      .rotate()
+      .resize({ width: 300, height: 300, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 65, mozjpeg: true })
+      .toBuffer();
+    if (!jpeg.length || jpeg.length > DL_MAX_THUMBNAIL_BYTES) return undefined;
+    return jpeg;
   } catch (error) {
     dlLog(logger, 'warn', 'poster thumbnail skipped: ' + (error?.message || error));
     return undefined;
