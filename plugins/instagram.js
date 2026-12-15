@@ -317,8 +317,11 @@ function isInstagramUrl(value) {
     if (host !== 'instagram.com' && host !== 'instagr.am' && !host.endsWith('.instagram.com')) return false;
     // reel / post / reels / tv ANYWHERE in the path — covers plain links
     // (/reel/<id>), share links (/share/reel/<id>) and profile links
-    // (/<username>/reel/<id>). Profile, story and explore links are out.
-    return /\/(reel|reels|p|tv)\/[^/]+/i.test(u.pathname);
+    // (/<username>/reel/<id>) — plus the newer bare share link
+    // (/share/<shortcode>, no type segment at all). Profile, story and
+    // explore links are out.
+    return /\/(reel|reels|p|tv)\/[^/]+/i.test(u.pathname) ||
+      /^\/share\/[^/]+/i.test(u.pathname);
   } catch { return false; }
 }
 
