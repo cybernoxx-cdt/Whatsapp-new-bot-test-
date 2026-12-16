@@ -74,26 +74,41 @@ async function api(endpoint, params) {
   return body;
 }
 
-function nativeRows(session, rows, title, buttonText = 'Choose Option') {
-  return [{
-    text: buttonText,
-    sections: [{
-      title,
-      rows: rows.slice(0, 10).map((row, i) => ({
+// Multi-section native list (pupil.js pattern): result rows chunked into
+// sections of 10 so ALL results on the page are reachable; pagination rows
+// live in their own PAGES section.
+function nativeRows(session, rows, navRows, buttonText = 'Choose Option') {
+  const sections = [];
+  for (let start = 0; start < rows.length; start += 10) {
+    const chunk = rows.slice(start, start + 10);
+    sections.push({
+      title: 'RESULTS ' + (start + 1) + '-' + (start + chunk.length),
+      rows: chunk.map((row, i) => ({
         // Row ids are self-describing so a tap on an older menu still resolves.
-        id: 'jil:' + session.id + ':' + (row.id || (i + 1)),
+        id: 'jil:' + session.id + ':' + (row.id || (start + i + 1)),
         title: clean(row.title, 24),
         description: clean(row.description || '', 72)
       }))
-    }]
-  }];
+    });
+  }
+  if (navRows.length) {
+    sections.push({
+      title: 'PAGES',
+      rows: navRows.map(row => ({
+        id: 'jil:' + session.id + ':' + row.id,
+        title: clean(row.title, 24),
+        description: clean(row.description || '', 72)
+      }))
+    });
+  }
+  return [{ text: buttonText, sections }];
 }
 
-async function sendNative(c, text, session, rows, title, buttonText) {
+async function sendNative(c, text, session, rows, navRows, buttonText) {
   const payload = {
     text,
     footer: '✦ Zero MD',
-    nativeFlow: nativeRows(session, rows, title, buttonText)
+    nativeFlow: nativeRows(session, rows, navRows, buttonText)
   };
   const sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
   const current = get(sessions, keyOf(c));
@@ -101,6 +116,27 @@ async function sendNative(c, text, session, rows, title, buttonText) {
     sessions.set(keyOf(c), { ...current, promptId: sent.key.id, at: Date.now() });
   }
   return sent;
+}
+
+// Row title is short; the description carries the FULL title + duration so
+// the title stays readable in the native list.
+function buildResultRows(results) {
+  return results.map((item, i) => ({
+    id: 'result:' + (i + 1),
+    title: (i + 1) + '. ' + item.title,
+    description: clean(item.title + (item.duration ? ' · ' + item.duration : ''), 72)
+  }));
+}
+
+function buildNavRows(page, hasMore) {
+  const rows = [];
+  if (page > 1) rows.push({ id: 'prev', title: '← Prev Page', description: 'Back to page ' + (page - 1) });
+  if (hasMore) rows.push({ id: 'next', title: 'Next Page →', description: 'Go to page ' + (page + 1) });
+  return rows;
+}
+
+function searchText(query, page, total) {
+  return '🔎 *JILHUB SEARCH*\n\n`' + query + '`\n\n*Page ' + page + '* · *Total ' + total + '*\n\nSelect a video — it downloads directly, no quality menu.\n⏳ Expires in 15 minutes';
 }
 
 function getContextInfo(message) {
@@ -198,8 +234,6 @@ async function downloadMedia(url) {
 }
 
 async function deliver(c, session, dl) {
-  await say(c, '⏳ *' + clean(dl.title || session.title, 140) + '*\n🎞️ ' + (dl.quality || 'best') +
-    (dl.duration ? ' · ' + dl.duration : '') + '\nPreparing media…');
   const file = await downloadMedia(dl.url);
   const safeName = clean(dl.title || session.title, 90).replace(/[\\/:*?"<>|]/g, '_') || 'jilhub-video';
   const caption = '🎬 *' + clean(dl.title || session.title, 140) + '*\n🎥 *Quality:* ' +
@@ -219,7 +253,7 @@ export default {
   name: 'jilhub',
   aliases: ['jil', 'jilsearch', 'jh'],
   desc: 'Jilhub search with native result menu and direct stream delivery',
-  category: 'download',
+  category: 'ADULT 18+',
   ownerOnly: false,
   hidden: false,
 
@@ -228,9 +262,9 @@ export default {
     // Support: .jilhub query   or   .jilhub query | page
     const raw = clean(c.text, 140);
     if (!raw) {
-      return say(c, '🔎 *JILHUB SEARCH*\n\nUsage:\n' +
-        c.prefix + 'jilhub <query>\n' +
-        c.prefix + 'jilhub <query> | <page>\n\nDefault page = 1\n\n> Zero MD');
+      return say(c, '🔎 *JILHUB SEARCH*\n\nUsage:\n`' +
+        c.prefix + 'jilhub <query>`\n`' +
+        c.prefix + 'jilhub <query> | <page>`\n\nDefault page is 1.');
     }
 
     let query = raw;
@@ -242,11 +276,11 @@ export default {
       if (Number.isFinite(p) && p >= 1) page = p;
     }
     if (!query) {
-      return say(c, '🔎 *JILHUB SEARCH*\n\nUsage: ' + c.prefix + 'jilhub <query>\n\n> Zero MD');
+      return say(c, '🔎 *JILHUB SEARCH*\n\nUsage:\n`' + c.prefix + 'jilhub <query>`\n`' + c.prefix + 'jilhub <query> | <page>`\n\nDefault page is 1.');
     }
 
     try {
-      await say(c, '🔎 *Jilhub Search*\nQuery: ' + query + '\nPage: ' + page);
+      await react(c, '🔎');
       const body = await api('/api/media/jilhub/search', { q: query, page });
       const results = parseSearch(body);
       if (!results.length) return say(c, '😕 No search results found on page ' + page + '.');
@@ -258,18 +292,7 @@ export default {
       save(sessions, key, { mode: 'results', results, query, page, hasMore, total });
       const session = get(sessions, key);
 
-      const rows = results.slice(0, 10).map((item, i) => ({
-        id: 'result:' + (i + 1),
-        title: (i + 1) + '. ' + item.title,
-        description: item.meta || (item.duration ? item.duration : 'Select')
-      }));
-
-      const text = '╭━━〔 JILHUB SEARCH 〕━━╮\n\n🔎 *Query:* ' + query +
-        '\n📄 *Page:* ' + page + (hasMore ? ' (more available)' : '') +
-        '\n📦 *Showing:* ' + Math.min(10, results.length) + ' / ' + total +
-        '\n\nSelect a video — downloads as best quality stream.\n⏳ Expires in 15 minutes\n\n> ✦ Zero MD';
-
-      await sendNative(c, text, session, rows, 'SEARCH RESULTS', 'Select Video');
+      await sendNative(c, searchText(query, page, total), session, buildResultRows(results), buildNavRows(page, hasMore), 'Select Video');
     } catch (error) {
       console.error('[JILHUB] Search:', error?.message || error);
       await say(c, '❌ *Jilhub Search Failed*\n' + clean(error?.message || 'Unknown error', 220));
@@ -313,6 +336,38 @@ export default {
         console.error('[JILHUB] Resolve:', error?.message || error);
         await say(c, '❌ Download resolve failed: ' + clean(error?.message || 'Unknown error', 220));
         return true;
+      }
+    }
+
+    // Pagination taps (jil:<id>:next / jil:<id>:prev) — re-run the search
+    // for the next/previous page with the same query.
+    const pageMatch = value.match(/^jil:(\d+):(next|prev)$/);
+    if (pageMatch) {
+      if (Number(pageMatch[1]) !== session.id) return false;
+      if (session.busy) return true;
+      sessions.set(key, { ...session, busy: true, at: Date.now() });
+      try {
+        const nextPage = Math.max(1, (session.page || 1) + (pageMatch[2] === 'next' ? 1 : -1));
+        const body = await api('/api/media/jilhub/search', { q: session.query, page: nextPage });
+        const results = parseSearch(body);
+        if (!results.length) {
+          await say(c, '😕 No search results found on page ' + nextPage + '.');
+          return true;
+        }
+        const block = body?.result || {};
+        const hasMore = !!block.hasMore;
+        const total = Number(block.total) || results.length;
+        save(sessions, key, { id: session.id, mode: 'results', results, query: session.query, page: nextPage, hasMore, total });
+        const current = get(sessions, key);
+        await sendNative(c, searchText(session.query, nextPage, total), current, buildResultRows(results), buildNavRows(nextPage, hasMore), 'Select Video');
+        return true;
+      } catch (error) {
+        console.error('[JILHUB] Page:', error?.stack || error);
+        await say(c, '❌ *Jilhub Error*\n' + clean(error?.message || 'Unknown error', 220));
+        return true;
+      } finally {
+        const current = get(sessions, key);
+        if (current?.busy) sessions.set(key, { ...current, busy: false, at: Date.now() });
       }
     }
 

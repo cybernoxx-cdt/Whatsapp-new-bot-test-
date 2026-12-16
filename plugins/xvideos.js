@@ -1,7 +1,13 @@
-// Zero MD — XVideos search + native quality and media-format selector.
+// Zero MD — XVideos search + carousel results + quality buttons.
 // API response parser follows the user's supplied SASA DEV JSON contract.
 // Requires SASA_DEV_API_KEY in the runtime environment.
+import { MB } from '@rexxhayanasi/elaina-baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
+import { sendCarousel, carouselCard } from '../lib/carousel.js';
+
+// Quick-reply buttons cap — matches the proven .mode buttons (4 quick
+// replies render). More options than this fall back to the native list.
+const MAX_QUICK_REPLY_BUTTONS = 4;
 
 const API_BASE = 'https://sasa-dev-api.xyz';
 const API_KEY = process.env.SASA_DEV_API_KEY || '';
@@ -236,35 +242,100 @@ async function downloadMedia(url) {
   return { buffer, size: total };
 }
 
-async function deliver(c, session, option, format) {
-  await say(c, '⏳ *' + clean(session.title, 140) + '*\n🎞️ ' + option.label + '\nPreparing media…');
+// --- carousel search -----------------------------------------------------
+function formatSearch(query, results) {
+  return '🔎 *XVIDEOS SEARCH*\n\n🔎 *Query:* `' + clean(query, 120) + '`\n📦 *Results:* ' + results.length +
+    '\n\nSelect a video below.\n⏳ Expires in 15 minutes';
+}
+
+function validThumb(value) {
+  try {
+    const u = new URL(String(value || ''));
+    return u.protocol === 'https:' &&
+      !/\.(?:mp4|mkv|mp3|zip|pdf)(?:$|[?#])/i.test(u.pathname + u.search);
+  } catch { return false; }
+}
+
+function buildSearchCards(results, flowId) {
+  const cards = [];
+  for (let i = 0; i < results.length; i++) {
+    const thumb = results[i].thumb;
+    if (!thumb || !validThumb(thumb)) continue;
+    const meta = results[i].meta && results[i].meta !== 'Select this result' ? results[i].meta : '';
+    cards.push(carouselCard({
+      image: { url: thumb },
+      caption: '🎬 ' + clean(results[i].title, 70) + (meta ? '\n' + clean(meta, 60) : ''),
+      buttonText: '▶ Select',
+      buttonId: 'xv:' + flowId + ':' + (i + 1)
+    }));
+  }
+  return cards;
+}
+
+async function sendSearchList(c, session, query, results) {
+  // Same results, same ids as the carousel — the full title rides in the
+  // row description (up to 72 chars) so it stays readable.
+  const rows = results.map((item, i) => ({
+    id: 'result:' + (i + 1),
+    title: (i + 1) + '. ' + item.title,
+    description: item.title
+  }));
+  return sendNative(c, formatSearch(query, results), session, rows, 'SEARCH RESULTS', 'Select Video');
+}
+
+// --- quality card (thumbnail + caption + quality buttons) ----------------
+async function sendQualityCard(c, session, title, options) {
+  const caption = '🎬 *' + clean(title, 140) + '*\n\n' +
+    '🎥 *Qualities:* `' + options.map(o => o.label).join('`, `') + '`\n\n' +
+    'Choose a quality below.\n⏳ Expires in 15 minutes';
+  const rows = options.map((option, i) => ({
+    id: 'fmt:' + (i + 1),
+    title: option.label,
+    description: 'Send as playable video'
+  }));
+  // Quality as quick-reply buttons (same as the cz movie-quality card):
+  // one button per quality, ids use the same fmt scheme onMessage routes.
+  // More options than the cap, or a failed button send, fall back to the
+  // native list below — nothing breaks.
+  if (rows.length && rows.length <= MAX_QUICK_REPLY_BUTTONS) {
+    try {
+      const btn = new MB.Button(c.sock).setBody(caption).setFooter('✦ Zero MD');
+      if (session.thumb) btn.setImage(session.thumb);
+      for (const row of rows) {
+        btn.addReply(clean(row.title, 24), 'xv:' + session.id + ':' + row.id);
+      }
+      const sent = await btn.send(c.jid, { quoted: c.m });
+      const current = get(sessions, keyOf(c));
+      if (current?.id === session.id && sent?.key?.id) {
+        sessions.set(keyOf(c), { ...current, promptId: sent.key.id, at: Date.now() });
+      }
+      return sent;
+    } catch (error) {
+      console.warn('[XV BUTTONS] Quality buttons failed; falling back to native list:', clean(error?.message || error, 140));
+    }
+  }
+  return sendNative(c, caption, session, rows, 'QUALITY', 'Choose Quality');
+}
+
+async function deliver(c, session, option) {
   const file = await downloadMedia(option.url);
   const safeName = clean(session.title, 90).replace(/[\\/:*?"<>|]/g, '_') || 'xvideos-video';
-  const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* ' + option.label +
-    '\n💾 *Size:* ' + (file.size / 1048576).toFixed(1) + ' MB\n✦ Zero MD';
-  if (format === 'video') {
-    await c.sock.sendMessage(c.jid, {
-      video: file.buffer,
-      mimetype: 'video/mp4',
-      fileName: safeName + '.mp4',
-      caption
-    }, { quoted: c.m });
-  } else {
-    await c.sock.sendMessage(c.jid, {
-      document: file.buffer,
-      mimetype: 'video/mp4',
-      fileName: safeName + '.mp4',
-      caption
-    }, { quoted: c.m });
-  }
+  const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* `' + option.label +
+    '`\n💾 *Size:* `' + (file.size / 1048576).toFixed(1) + ' MB`\n✦ Zero MD';
+  await c.sock.sendMessage(c.jid, {
+    video: file.buffer,
+    mimetype: 'video/mp4',
+    fileName: safeName + '.mp4',
+    caption
+  }, { quoted: c.m });
   await react(c, '✅');
 }
 
 export default {
   name: 'xv',
   aliases: ['xvideos', 'xvsearch', 'xvid'],
-  desc: 'XVideos search with native quality and media-format selection',
-  category: 'download',
+  desc: 'XVideos search with carousel results and quality buttons',
+  category: 'ADULT 18+',
   ownerOnly: false,
   hidden: false,
 
@@ -276,20 +347,28 @@ export default {
     }
 
     try {
-      await say(c, '🔎 *XVideos Search*\nSearching: ' + query);
+      await react(c, '🔎');
       const body = await api('/api/media/xv/search', { q: query });
       const results = parseSearch(body);
-      if (!results.length) return say(c, '😕 No search results found.');
+      if (!results.length) return say(c, '😕 No results found.');
       save(sessions, key, { mode: 'results', results, query });
       const session = get(sessions, key);
-      const rows = results.map((item, i) => ({
-        id: 'result:' + (i + 1),
-        title: (i + 1) + '. ' + item.title,
-        description: item.meta || 'Select this result'
-      }));
-      const text = '╭━━〔 XVIDEOS SEARCH 〕━━╮\n\n🔎 *Query:* ' + query +
-        '\n📦 *Results:* ' + results.length + '\n\nSelect a video from the native menu.\n⏳ Expires in 15 minutes\n\n> ✦ Zero MD';
-      await sendNative(c, text, session, rows, 'SEARCH RESULTS', 'Select Video');
+      // Carousel attempt: one card per result with its thumbnail. Fewer
+      // than 2 posters, or a failed carousel send, falls back to the
+      // native list below — same results, same ids.
+      const cards = buildSearchCards(results, session.id);
+      if (cards.length >= 2) {
+        const sent = await sendCarousel(c.sock, c.jid,
+          { body: formatSearch(query, results), footer: '✦ Zero MD', cards }, c.m);
+        if (sent) {
+          const current = get(sessions, key);
+          if (current?.id === session.id && sent?.key?.id) {
+            sessions.set(key, { ...current, promptId: sent.key.id, at: Date.now() });
+          }
+          return sent;
+        }
+      }
+      return sendSearchList(c, session, query, results);
     } catch (error) {
       console.error('[XV] Search:', error?.message || error);
       await say(c, '❌ *XVideos Search Failed*\n' + clean(error?.message || 'Unknown error', 220));
@@ -333,32 +412,12 @@ export default {
           id: session.id,
           mode: 'formats',
           title,
+          thumb: session.thumb || '',
           options,
           results: session.results
         });
         const current = get(sessions, key);
-        const rows = [];
-        for (const option of options) {
-          rows.push({
-            id: 'fmt:' + (rows.length + 1),
-            title: option.label + ' • Video',
-            description: 'Send as playable WhatsApp video'
-          });
-          rows.push({
-            id: 'fmt:' + (rows.length + 1),
-            title: option.label + ' • Document',
-            description: 'Send as MP4 file attachment'
-          });
-        }
-        return sendNative(
-          c,
-          '╭━━〔 🎬 XVIDEOS DOWNLOAD 〕━━╮\n\n*' + clean(title, 140) +
-            '*\n\nChoose the quality and delivery format.',
-          current,
-          rows,
-          'QUALITY & FORMAT',
-          'Choose Format'
-        );
+        return sendQualityCard(c, current, current.title, current.options);
       } catch (error) {
         console.error('[XV] Resolve:', error?.message || error);
         await say(c, '❌ Download resolve failed: ' + clean(error?.message || 'Unknown error', 220));
@@ -389,6 +448,7 @@ export default {
             id: session.id,
             mode: 'await_url',
             title: item.title,
+            thumb: item.thumb || '',
             query: session.query,
             results: session.results
           });
@@ -415,44 +475,24 @@ export default {
           id: session.id,
           mode: 'formats',
           title,
+          thumb: item.thumb,
           options,
           results: session.results
         });
         const current = get(sessions, key);
-        const rows = [];
-        for (const option of options) {
-          rows.push({
-            id: 'fmt:' + (rows.length + 1),
-            title: option.label + ' • Video',
-            description: 'Send as playable WhatsApp video'
-          });
-          rows.push({
-            id: 'fmt:' + (rows.length + 1),
-            title: option.label + ' • Document',
-            description: 'Send as MP4 file attachment'
-          });
-        }
-        await sendNative(
-          c,
-          '╭━━〔 🎬 XVIDEOS DOWNLOAD 〕━━╮\n\n*' + clean(title, 140) +
-            '*\n\nChoose the quality and delivery format.',
-          current,
-          rows,
-          'QUALITY & FORMAT',
-          'Choose Format'
-        );
+        await sendQualityCard(c, current, current.title, current.options);
         return true;
       }
 
       if (mode === 'formats') {
-        const optionIndex = Math.floor(index / 2);
-        const option = session.options?.[optionIndex];
+        // One button per quality — a tap sends that quality straight away
+        // as a playable video (no Video/Document second step).
+        const option = session.options?.[index];
         if (!option) {
           await say(c, '❌ Invalid quality selection.');
           return true;
         }
-        const format = index % 2 === 0 ? 'video' : 'document';
-        await deliver(c, session, option, format);
+        await deliver(c, session, option);
         return true;
       }
 

@@ -2027,14 +2027,17 @@ async function start() {
             if (!m?.message) {
                 continue;
             }
-            if (m.key?.fromMe !== true && m.key?.remoteJid && m.key.remoteJid !== 'status@broadcast') {
+            if (m.key?.remoteJid && m.key.remoteJid !== 'status@broadcast') {
                 // Always Offline (SHAVIYA-XMD style): re-assert
-                // 'unavailable' on every incoming message so the bot
-                // never flips to online while active. No online pulse,
-                // no privacy change. Throttled to one assert per 30s so
-                // a busy group does not spam presence stanzas. (Elaina
-                // ignores the JID for 'unavailable'/'available' — the
-                // assert is global, which is what we want.)
+                // 'unavailable' on every message so the bot never flips
+                // to online while active. SHAVIYA re-asserts on every
+                // message with a remoteJid, INCLUDING the bot's own
+                // sends (fromMe) — a reply must not leave the account
+                // showing online. No online pulse, no privacy change.
+                // Throttled to one assert per 30s so a busy group does
+                // not spam presence stanzas. (Elaina ignores the JID for
+                // 'unavailable'/'available' — the assert is global,
+                // which is what we want.)
                 if (ALWAYS_OFFLINE && Date.now() - lastOfflineAssertAt > 30000) {
                     lastOfflineAssertAt = Date.now();
                     void sendPresence(sock, 'unavailable').catch(() => {});

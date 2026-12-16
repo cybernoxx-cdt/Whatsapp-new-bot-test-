@@ -1,6 +1,6 @@
 import { sendNativeMenuIntro } from '../lib/menu-media.js';
 
-const ORDER = ['call', 'ai', 'download', 'fun', 'general', 'group', 'media', 'owner', 'search', 'tools'];
+const ORDER = ['call', 'ai', 'download', 'fun', 'general', 'group', 'media', 'owner', 'search', 'tools', 'adult 18+'];
 const LABELS = {
   call: '📞 Call Control',
   ai: '🤖 AI & Chat',
@@ -11,7 +11,8 @@ const LABELS = {
   media: '🎧 Media & Audio',
   owner: '👑 Owner Controls',
   search: '🔎 Search',
-  tools: '🛠️ Tools'
+  tools: '🛠️ Tools',
+  'adult 18+': '🔞 ADULT 18+'
 };
 const ALIASES = {
   chatbot: 'ai', movie: 'download', movies: 'download', downloader: 'download',
@@ -19,7 +20,7 @@ const ALIASES = {
   settings: 'owner', audio: 'media', sticker: 'fun', tool: 'tools',
   utility: 'tools', utilities: 'tools', voip: 'call', main: 'general', info: 'general'
 };
-const HIDDEN = new Set(['menu', 'allcmds', 'xnxx', 'hentai', 'porn', 'adult', 'nsfw', 'richtest']);
+const HIDDEN = new Set(['menu', 'allcmds', 'hentai', 'porn', 'adult', 'nsfw', 'richtest']);
 
 function categoryOf(plugin) {
   const raw = String(plugin.category || 'general').toLowerCase().trim();

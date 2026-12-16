@@ -13,8 +13,16 @@
 //     active — SHAVIYA's per-message hook, adapted to Elaina: Elaina's
 //     sendPresenceUpdate ignores the JID for 'unavailable'/'available'
 //     (src/Socket/chats.js — those types always send the global presence
-//     node), so the assert is global, which is what we want.
+//     node), so the assert is global, which is what we want. The hook
+//     also fires on the bot's own sent messages (fromMe), exactly like
+//     SHAVIYA (which re-asserts on every message with a remoteJid),
+//     so a reply never leaves the account showing online.
 //   * `.alwaysoffline on | off | status` (aliases .aoffline, .offlinemode).
+//   * SHAVIYA's `react: '👻'` on the command (a 👻 react on invocation).
+//   * Presence is applied once per on/off toggle, inside
+//     state.setAlwaysOffline (index.js applyPresence, with the
+//     fresh-pairing raw-node fallback) — no duplicate direct
+//     sendPresenceUpdate call here.
 //
 // What differs from SHAVIYA (Zero MD conventions):
 //   * State lives in the bot's MongoDB `settings` collection, key
@@ -34,11 +42,15 @@ export default {
     ownerOnly: true,
     description: 'Always Offline / Invisible mode (MongoDB saved, default ON)',
     async run(ctx) {
-        const { sock, args, reply, state } = ctx;
+        const { sock, args, reply, state, jid, m } = ctx;
+        // SHAVIYA's `react: '👻'` — acknowledge the command on invocation.
+        try { await sock.sendMessage(jid, { react: { text: '👻', key: m.key } }); } catch {}
         const arg = String(args?.[0] || '').trim().toLowerCase();
         if (arg === 'on') {
+            // setAlwaysOffline already applies the presence (index.js
+            // applyPresence, with the fresh-pairing fallback) — no
+            // duplicate direct sendPresenceUpdate here.
             await state.setAlwaysOffline(true);
-            await sock.sendPresenceUpdate('unavailable').catch(() => {});
             return reply(
                 '👻 *Always Offline Mode — ON*\n\n'
                 + '✅ `Saved to MongoDB`\n'
@@ -48,7 +60,6 @@ export default {
         }
         if (arg === 'off') {
             await state.setAlwaysOffline(false);
-            await sock.sendPresenceUpdate('available').catch(() => {});
             return reply(
                 '✅ *Always Offline Mode — OFF*\n\n'
                 + '✅ `Saved to MongoDB`\n'
