@@ -9,6 +9,12 @@ import { sendCarousel, carouselCard } from '../lib/carousel.js';
 // replies render). More options than this fall back to the native list.
 const MAX_QUICK_REPLY_BUTTONS = 4;
 
+// Bottom branding for this plugin (owner's word, 2026-12-16): bodies and
+// captions end with the quoted bold line; footers carry the plain text
+// (footers do not render markdown).
+const BRAND_LINE = '> *🍌 𝗪𝗮𝗹𝗮 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱𝗲𝗿 💦*';
+const BRAND_FOOTER = '🍌 𝗪𝗮𝗹𝗮 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱𝗲𝗿 💦';
+
 const API_BASE = 'https://sasa-dev-api.xyz';
 const API_KEY = process.env.SASA_DEV_API_KEY || '';
 const TTL = 15 * 60 * 1000;
@@ -88,7 +94,7 @@ function nativeRows(session, rows, title, buttonText = 'Choose Option') {
 async function sendNative(c, text, session, rows, title, buttonText) {
   const payload = {
     text,
-    footer: '✦ Zero MD',
+    footer: BRAND_FOOTER,
     nativeFlow: nativeRows(session, rows, title, buttonText)
   };
   const sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
@@ -113,12 +119,22 @@ function getContextInfo(message) {
   }
   return {};
 }
+// Thumbnail may arrive under any of these fields — the SASA DEV search
+// API is not consistent about the name. First valid https URL wins.
+function pickThumb(item) {
+  for (const field of ['thumb', 'thumbnail', 'image', 'poster', 'cover', 'img']) {
+    const url = safeHttps(item?.[field]);
+    if (url) return url;
+  }
+  return '';
+}
+
 function parseSearch(body) {
   const list = Array.isArray(body?.result) ? body.result : [];
   return list.slice(0, 10).map((item, i) => ({
     title: clean(item?.title, 150) || 'XNXX result ' + (i + 1),
     url: safeHttps(item?.url),
-    thumb: safeHttps(item?.thumb),
+    thumb: pickThumb(item),
     meta: clean(item?.meta, 100)
   }));
 }
@@ -186,7 +202,7 @@ async function downloadMedia(url) {
 // --- carousel search -----------------------------------------------------
 function formatSearch(query, results) {
   return '🔎 *XNXX SEARCH*\n\n🔎 *Query:* `' + clean(query, 120) + '`\n📦 *Results:* ' + results.length +
-    '\n\nSelect a video below.\n⏳ Expires in 15 minutes';
+    '\n\nSelect a video below.\n⏳ Expires in 15 minutes\n\n' + BRAND_LINE;
 }
 
 function validThumb(value) {
@@ -213,6 +229,39 @@ function buildSearchCards(results, flowId) {
   return cards;
 }
 
+// og:image fallback: when a result has no API thumbnail, fetch its video
+// page and take the og:image. Best-effort, ~8s per page. A failure for
+// one result never breaks the search — it just skips that card.
+async function fetchOgImage(pageUrl) {
+  try {
+    const response = await fetch(pageUrl, {
+      headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0 (compatible; Zero-MD/1.0)' },
+      signal: AbortSignal.timeout(8000),
+      redirect: 'follow'
+    });
+    if (!response.ok) return '';
+    const head = (await response.text()).slice(0, 262144);
+    const m = head.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i)
+      || head.match(/<meta[^>]*content=["']([^"']+)["'][^>]*property=["']og:image["']/i);
+    const raw = (m?.[1] || '').trim();
+    if (!raw) return '';
+    const resolved = safeHttps(new URL(raw, pageUrl).toString());
+    return resolved && validThumb(resolved) ? resolved : '';
+  } catch { return ''; }
+}
+
+// Fill thumbnails for results that have none, via og:image on the video
+// page, in parallel. Only called when the API thumbs alone cannot build
+// >= 2 cards, so the common case stays fast. Never throws.
+async function enrichThumbs(results) {
+  const missing = results.filter(r => !r.thumb && r.url);
+  if (!missing.length) return;
+  const found = await Promise.allSettled(missing.map(r => fetchOgImage(r.url)));
+  found.forEach((res, k) => {
+    if (res.status === 'fulfilled' && res.value) missing[k].thumb = res.value;
+  });
+}
+
 async function sendSearchList(c, session, query, results) {
   // Same results, same ids as the carousel — the full title rides in the
   // row description (up to 72 chars) so it stays readable.
@@ -228,7 +277,7 @@ async function sendSearchList(c, session, query, results) {
 async function sendQualityCard(c, session, title, options) {
   const caption = '🎬 *' + clean(title, 140) + '*\n\n' +
     '🎥 *Qualities:* `' + options.map(o => o.label).join('`, `') + '`\n\n' +
-    'Choose a quality below.\n⏳ Expires in 15 minutes';
+    'Choose a quality below.\n⏳ Expires in 15 minutes\n\n' + BRAND_LINE;
   const rows = options.map((option, i) => ({
     id: 'fmt:' + (i + 1),
     title: option.label,
@@ -240,7 +289,7 @@ async function sendQualityCard(c, session, title, options) {
   // native list below — nothing breaks.
   if (rows.length && rows.length <= MAX_QUICK_REPLY_BUTTONS) {
     try {
-      const btn = new MB.Button(c.sock).setBody(caption).setFooter('✦ Zero MD');
+      const btn = new MB.Button(c.sock).setBody(caption).setFooter(BRAND_FOOTER);
       if (session.thumb) btn.setImage(session.thumb);
       for (const row of rows) {
         btn.addReply(clean(row.title, 24), 'xnxx:' + session.id + ':' + row.id);
@@ -262,7 +311,7 @@ async function deliver(c, session, option) {
   const file = await downloadMedia(option.url);
   const safeName = clean(session.title, 90).replace(/[\\/:*?"<>|]/g, '_') || 'xnxx-video';
   const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* `' + option.label +
-    '`\n💾 *Size:* `' + (file.size / 1048576).toFixed(1) + ' MB`\n✦ Zero MD';
+    '`\n💾 *Size:* `' + (file.size / 1048576).toFixed(1) + ' MB`\n' + BRAND_LINE;
   await c.sock.sendMessage(c.jid, { video: file.buffer, mimetype: 'video/mp4', fileName: safeName + '.mp4', caption }, { quoted: c.m });
   await react(c, '✅');
 }
@@ -271,14 +320,14 @@ export default {
   name: 'xnxx',
   aliases: ['xnxxsearch', 'xsearch'],
   desc: 'XNXX search with carousel results and quality buttons',
-  category: 'ADULT 18+',
+  category: 'adult18',
   ownerOnly: false,
   hidden: false,
 
   async run(c) {
     const key = keyOf(c);
     const query = clean(c.text, 120);
-    if (!query) return say(c, '🔎 *XNXX SEARCH*\n\nUsage: ' + c.prefix + 'xnxx <query>\n\n> Zero MD');
+    if (!query) return say(c, '🔎 *XNXX SEARCH*\n\nUsage: ' + c.prefix + 'xnxx <query>\n\n' + BRAND_LINE);
 
     try {
       await react(c, '🔎');
@@ -287,13 +336,19 @@ export default {
       if (!results.length) return say(c, '😕 No results found.');
       save(sessions, key, { mode: 'results', results, query });
       const session = get(sessions, key);
-      // Carousel attempt: one card per result with its thumbnail. Fewer
+      // Carousel attempt: one card per result with its thumbnail. If the
+      // API thumbs alone cannot build >= 2 cards, fill the missing ones
+      // via og:image on the video pages (best-effort, parallel). Fewer
       // than 2 posters, or a failed carousel send, falls back to the
       // native list below — same results, same ids.
-      const cards = buildSearchCards(results, session.id);
+      let cards = buildSearchCards(results, session.id);
+      if (cards.length < 2) {
+        await enrichThumbs(results);
+        cards = buildSearchCards(results, session.id);
+      }
       if (cards.length >= 2) {
         const sent = await sendCarousel(c.sock, c.jid,
-          { body: formatSearch(query, results), footer: '✦ Zero MD', cards }, c.m);
+          { body: formatSearch(query, results), footer: BRAND_FOOTER, cards }, c.m);
         if (sent) {
           const current = get(sessions, key);
           if (current?.id === session.id && sent?.key?.id) {

@@ -1,6 +1,6 @@
 import { sendNativeMenuIntro } from '../lib/menu-media.js';
 
-const ORDER = ['call', 'ai', 'download', 'fun', 'general', 'group', 'media', 'owner', 'search', 'tools', 'adult 18+'];
+const ORDER = ['call', 'ai', 'download', 'fun', 'general', 'group', 'media', 'owner', 'search', 'tools', 'adult18'];
 const LABELS = {
   call: '📞 Call Control',
   ai: '🤖 AI & Chat',
@@ -12,7 +12,7 @@ const LABELS = {
   owner: '👑 Owner Controls',
   search: '🔎 Search',
   tools: '🛠️ Tools',
-  'adult 18+': '🔞 ADULT 18+'
+  'adult18': '🔞 ADULT 18+'
 };
 const ALIASES = {
   chatbot: 'ai', movie: 'download', movies: 'download', downloader: 'download',

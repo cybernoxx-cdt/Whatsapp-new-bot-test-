@@ -49,6 +49,10 @@ async function react(c, emoji) {
   try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
 }
 
+// Bottom branding for this plugin only (Wala Downloader).
+const BRAND_LINE = '> *🍌 𝗪𝗮𝗹𝗮 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱𝗲𝗿 💦*';
+const BRAND_FOOTER = '🍌 𝗪𝗮𝗹𝗮 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱𝗲𝗿 💦';
+
 async function api(endpoint, params) {
   if (!API_KEY) throw new Error('The SASA_DEV_API_KEY runtime secret is not configured.');
   const url = new URL(endpoint, API_BASE);
@@ -101,13 +105,22 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Option') {
       }))
     });
   }
+  // All Videos — one tap downloads every video on this page, in order.
+  sections.push({
+    title: 'ALL VIDEOS',
+    rows: [{
+      id: 'jil:' + session.id + ':all',
+      title: 'All Videos',
+      description: 'Download all videos on this page'
+    }]
+  });
   return [{ text: buttonText, sections }];
 }
 
 async function sendNative(c, text, session, rows, navRows, buttonText) {
   const payload = {
     text,
-    footer: '✦ Zero MD',
+    footer: BRAND_FOOTER,
     nativeFlow: nativeRows(session, rows, navRows, buttonText)
   };
   const sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
@@ -136,7 +149,7 @@ function buildNavRows(page, hasMore) {
 }
 
 function searchText(query, page, total) {
-  return '🔎 *JILHUB SEARCH*\n\n`' + query + '`\n\n*Page ' + page + '* · *Total ' + total + '*\n\nSelect a video — it downloads directly, no quality menu.\n⏳ Expires in 15 minutes';
+  return '🔎 *JILHUB SEARCH*\n\n`' + query + '`\n\n*Page ' + page + '* · *Total ' + total + '*\n\nSelect a video — it downloads directly, no quality menu.\n⏳ Expires in 15 minutes\n\n' + BRAND_LINE;
 }
 
 function getContextInfo(message) {
@@ -233,12 +246,12 @@ async function downloadMedia(url) {
   return { buffer, size: total };
 }
 
-async function deliver(c, session, dl) {
+async function deliver(c, session, dl, opts = {}) {
   const file = await downloadMedia(dl.url);
   const safeName = clean(dl.title || session.title, 90).replace(/[\\/:*?"<>|]/g, '_') || 'jilhub-video';
   const caption = '🎬 *' + clean(dl.title || session.title, 140) + '*\n🎥 *Quality:* ' +
     (dl.quality || 'best') + (dl.duration ? '\n⏱ *Duration:* ' + dl.duration : '') +
-    '\n💾 *Size:* ' + (file.size / 1048576).toFixed(1) + ' MB\n✦ Zero MD';
+    '\n💾 *Size:* ' + (file.size / 1048576).toFixed(1) + ' MB\n' + BRAND_LINE;
   // Default: send as playable video. If you want document-only, change to document.
   await c.sock.sendMessage(c.jid, {
     video: file.buffer,
@@ -246,14 +259,16 @@ async function deliver(c, session, dl) {
     fileName: safeName + '.mp4',
     caption
   }, { quoted: c.m });
-  await react(c, '✅');
+  // Single download reacts ✅ itself; the All Videos batch passes
+  // { react: false } and reacts once when the whole batch finishes.
+  if (opts.react !== false) await react(c, '✅');
 }
 
 export default {
   name: 'jilhub',
   aliases: ['jil', 'jilsearch', 'jh'],
   desc: 'Jilhub search with native result menu and direct stream delivery',
-  category: 'ADULT 18+',
+  category: 'adult18',
   ownerOnly: false,
   hidden: false,
 
@@ -264,7 +279,7 @@ export default {
     if (!raw) {
       return say(c, '🔎 *JILHUB SEARCH*\n\nUsage:\n`' +
         c.prefix + 'jilhub <query>`\n`' +
-        c.prefix + 'jilhub <query> | <page>`\n\nDefault page is 1.');
+        c.prefix + 'jilhub <query> | <page>`\n\nDefault page is 1.\n\n' + BRAND_LINE);
     }
 
     let query = raw;
@@ -276,7 +291,7 @@ export default {
       if (Number.isFinite(p) && p >= 1) page = p;
     }
     if (!query) {
-      return say(c, '🔎 *JILHUB SEARCH*\n\nUsage:\n`' + c.prefix + 'jilhub <query>`\n`' + c.prefix + 'jilhub <query> | <page>`\n\nDefault page is 1.');
+      return say(c, '🔎 *JILHUB SEARCH*\n\nUsage:\n`' + c.prefix + 'jilhub <query>`\n`' + c.prefix + 'jilhub <query> | <page>`\n\nDefault page is 1.\n\n' + BRAND_LINE);
     }
 
     try {
@@ -364,6 +379,46 @@ export default {
       } catch (error) {
         console.error('[JILHUB] Page:', error?.stack || error);
         await say(c, '❌ *Jilhub Error*\n' + clean(error?.message || 'Unknown error', 220));
+        return true;
+      } finally {
+        const current = get(sessions, key);
+        if (current?.busy) sessions.set(key, { ...current, busy: false, at: Date.now() });
+      }
+    }
+
+    // All Videos tap (jil:<id>:all) — download every video on the
+    // current page, one by one, in order. A failed video is skipped and
+    // the batch continues; ✅ reacts once when the whole batch finishes.
+    const allMatch = value.match(/^jil:(\d+):all$/);
+    if (allMatch) {
+      if (Number(allMatch[1]) !== session.id) return false;
+      if (session.busy) return true;
+      sessions.set(key, { ...session, busy: true, at: Date.now() });
+      try {
+        const results = session.results || [];
+        if (!results.length) {
+          await say(c, '😕 No videos on this page.');
+          return true;
+        }
+        let sent = 0;
+        for (const item of results) {
+          try {
+            const page = safeJilPage(item.url);
+            if (!page) continue;
+            const body = await api('/api/media/jilhub/dl', { url: page, raw: 1 });
+            const dl = parseDownload(body);
+            if (!dl) continue;
+            await deliver(c, { ...session, title: item.title }, dl, { react: false });
+            sent++;
+          } catch (error) {
+            console.error('[JILHUB] All:', clean(item?.title, 80), error?.message || error);
+          }
+        }
+        if (sent === 0) {
+          await say(c, '❌ *Jilhub Error*\nCould not download any video on this page.');
+        } else {
+          await react(c, '✅');
+        }
         return true;
       } finally {
         const current = get(sessions, key);

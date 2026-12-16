@@ -4,7 +4,7 @@ export default {
   const plugins=(state.plugins||[]).filter(p=>p?.name&&!p.hidden&&!['menu','allcmds'].includes(p.name));
   const groups=new Map();
   for(const p of plugins){const cat=String(p.category||'general').toLowerCase();if(!groups.has(cat))groups.set(cat,[]);groups.get(cat).push(p);}
-  const labels={ai:'🤖 AI & Chat',download:'🎬 Movies & Downloads',movies:'🎬 Movies',tools:'🛠️ Tools',media:'🎧 Media & Audio',sticker:'🎨 Stickers',fun:'🎭 Fun',group:'👥 Group Management',owner:'👑 Owner Controls',search:'🔎 Search',utility:'🧰 Utilities',main:'⚙️ Main',general:'📌 General','adult 18+':'🔞 ADULT 18+'};
+  const labels={ai:'🤖 AI & Chat',download:'🎬 Movies & Downloads',movies:'🎬 Movies',tools:'🛠️ Tools',media:'🎧 Media & Audio',sticker:'🎨 Stickers',fun:'🎭 Fun',group:'👥 Group Management',owner:'👑 Owner Controls',search:'🔎 Search',utility:'🧰 Utilities',main:'⚙️ Main',general:'📌 General','adult18':'🔞 ADULT 18+'};
   const lines=[];
   for(const [cat,list] of [...groups.entries()].sort(([a],[b])=>a.localeCompare(b))){
    lines.push('*'+(labels[cat]||cat.toUpperCase())+'*');
