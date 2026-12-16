@@ -477,10 +477,8 @@ async function writeSessionAlive() {
 const sessionAliveTimer = setInterval(() => { void writeSessionAlive(); }, 60000);
 sessionAliveTimer.unref?.();
 let CALL_ON = config.autoCallDefault;
-let ALWAYS_OFFLINE = true;
-const ALWAYS_OFFLINE_KEY = `alwaysOffline:${SESSION_KEY}`;
 // Bot mode is stored per session in MongoDB (one mode per connected
-// number), the same way Always Offline is keyed. Default is Private.
+// number). Default is Private.
 const BOT_MODE_KEY = `botMode:${SESSION_KEY}`;
 const BOT_MODE_CONFIGURED_KEY = `botModeConfigured:${SESSION_KEY}`;
 let BOT_MODE = 'self';
@@ -496,9 +494,6 @@ async function loadSettings() {
         if (dbOn()) {
             const st = await Setting.findOne({ key: 'autoCall' });
             if (st) CALL_ON = !!st.value;
-            const offlineSetting = await Setting.findOne({ key: ALWAYS_OFFLINE_KEY });
-            ALWAYS_OFFLINE = typeof offlineSetting?.value === 'boolean' ? offlineSetting.value : true;
-            if (!offlineSetting) await Setting.findOneAndUpdate({ key: ALWAYS_OFFLINE_KEY }, { value: true }, { upsert: true });
             const mode = await Setting.findOne({ key: BOT_MODE_KEY });
             const modeConfigured = await Setting.findOne({ key: BOT_MODE_CONFIGURED_KEY });
             if (modeConfigured?.value === true && ['self', 'inbox', 'group', 'both'].includes(mode?.value)) {
@@ -516,7 +511,6 @@ async function loadSettings() {
         } else if (fs.existsSync(SETTINGS_FILE)) {
             const j = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
             if (typeof j.autoCall === 'boolean') CALL_ON = j.autoCall;
-            if (typeof j[ALWAYS_OFFLINE_KEY] === 'boolean') ALWAYS_OFFLINE = j[ALWAYS_OFFLINE_KEY];
             if (j[BOT_MODE_CONFIGURED_KEY] === true && ['self', 'inbox', 'group', 'both'].includes(j[BOT_MODE_KEY])) {
                 BOT_MODE = j[BOT_MODE_KEY];
             } else {
@@ -538,52 +532,13 @@ async function loadSettings() {
     console.log(`🔐 Bot mode: ${BOT_MODE} (session ${SESSION_KEY})`);
 }
 
-// Presence-silence (Always Offline ON): the bot emits NO <presence> stanza
-// at all — not 'available', not 'unavailable'. The account must behave
-// exactly like a normal WhatsApp with no bot installed: the owner's phone
-// alone drives presence (online only when the owner opens WhatsApp on the
-// phone). Any presence stanza from the bot risks fighting the phone's
-// natural presence — the old 'unavailable' re-asserts overrode the phone's
-// 'available' whenever they fired after it, and the library's bare
-// presence node on a push-name change (Elaina src/Socket/socket.js,
-// creds.update handler — a <presence> with NO type, i.e. 'available')
-// is a leak the app cannot intercept. So the app sends nothing while
-// silent mode is ON. No account privacy change either: the old code
-// called updateLastSeenPrivacy('all') + updateOnlinePrivacy(
-// 'match_last_seen') on every connect — those calls are gone, the
-// account's privacy settings stay exactly as set on the phone.
-// When silent mode is OFF (.alwaysoffline off), presence works normally
-// (sendPresenceUpdate / raw node fallback). sendPresenceUpdate silently
-// does nothing when creds.me.name is empty (fresh pairing), so fall back
-// to a raw presence node then — only in OFF mode.
-async function sendPresence(sock, type) {
-    if (ALWAYS_OFFLINE) return; // presence-silent: emit nothing
-    if (sock.user?.name) return sock.sendPresenceUpdate(type);
-    return sock.sendNode({ tag: 'presence', attrs: { name: 'Zero MD', type } });
-}
-
-async function applyPresence(sock) {
-    if (!sock) return;
-    try {
-        await sendPresence(sock, ALWAYS_OFFLINE ? 'unavailable' : 'available');
-    } catch (e) {
-        console.log('Presence update failed:', e?.message || e);
-    }
-}
-
-async function setAlwaysOffline(v) {
-    ALWAYS_OFFLINE = !!v;
-    if (dbOn()) {
-        await Setting.findOneAndUpdate({ key: ALWAYS_OFFLINE_KEY }, { value: ALWAYS_OFFLINE }, { upsert: true });
-    } else {
-        fs.mkdirSync('./data', { recursive: true });
-        const current = fs.existsSync(SETTINGS_FILE) ? JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) : {};
-        fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, [ALWAYS_OFFLINE_KEY]: ALWAYS_OFFLINE }, null, 2));
-    }
-    await applyPresence(ACTIVE_SOCKET);
-    return ALWAYS_OFFLINE;
-}
-
+// Always Offline is owned entirely by plugins/alwaysoffline.js
+// (SHAVIYA-XMD's plugin, ported): it keeps the bot offline by
+// re-asserting 'unavailable' on every incoming message, on toggle,
+// and on connect. index.js only wires it in — see the connection
+// 'open' handler, which calls applySavedOfflineState(sock,
+// SESSION_KEY). No presence logic lives here, and no privacy calls
+// (updateLastSeenPrivacy / updateOnlinePrivacy) exist anywhere.
 async function setCallOn(v) {
     CALL_ON = v;
     try {
@@ -1791,7 +1746,7 @@ async function executeCommand(sock, m) {
             command: name,
             text: rawArgs.join(' '),
             reply,
-            state: { dialGroup, callOn: CALL_ON, alwaysOffline: ALWAYS_OFFLINE, setAlwaysOffline, pluginCount: PLUGIN_LIST.length, plugins: PLUGIN_LIST, dbConnected: dbOn(), menuImageUrl: MENU_IMAGE_URL, connectImageUrl: CONNECT_IMAGE_URL },
+            state: { dialGroup, callOn: CALL_ON, sessionKey: SESSION_KEY, pluginCount: PLUGIN_LIST.length, plugins: PLUGIN_LIST, dbConnected: dbOn(), menuImageUrl: MENU_IMAGE_URL, connectImageUrl: CONNECT_IMAGE_URL },
         };
         try {
             await plugin.run(ctx);
@@ -1974,24 +1929,13 @@ async function start() {
     sock.mediaCache = mediaCache;
     sock.public = BOT_MODE !== 'self';
 
-    // Presence-silence (Always Offline ON): neutralise the exported
-    // sendPresenceUpdate while silent mode is ON, so no app/plugin code
-    // can emit a presence stanza. Installed here — start() runs on every
-    // (re)connect — so a fresh socket gets it too. NOTE the residual the
-    // app cannot intercept: the library's own internal on-connect
-    // presence (Elaina src/Socket/chats.js, connection.update 'open' —
-    // a closure, not the exported function) still sends one
-    // 'unavailable' per connect because markOnlineOnConnect is false;
-    // that is 'unavailable', never 'available', and it does not make the
-    // account show online. The library's bare presence node on a
-    // push-name change (src/Socket/socket.js creds.update handler) is
-    // likewise internal. Both are library-level; the app itself emits
-    // zero presence stanzas while silent.
-    const rawSendPresenceUpdate = sock.sendPresenceUpdate.bind(sock);
-    sock.sendPresenceUpdate = async (type, toJid) => {
-        if (ALWAYS_OFFLINE) return; // presence-silent: emit nothing
-        return rawSendPresenceUpdate(type, toJid);
-    };
+    // NOTE: sock.sendPresenceUpdate is left as the library's own — the
+    // SHAVIYA always-offline plugin (plugins/alwaysoffline.js) calls it
+    // directly to re-assert 'unavailable'. Do NOT neutralise it here:
+    // the presence-silence attempt (da63735) did exactly that, and with
+    // no re-assert the library's bare presence node on a push-name
+    // change (no type = 'available') was never corrected, so the
+    // account stayed Online.
 
     // Keep a live contact JID cache for status audience construction.
     // Baileys does not guarantee sock.contacts exists unless an app store is bound.
@@ -2112,7 +2056,19 @@ async function start() {
                 .digest('hex').slice(0, 16);
             console.log(`${SESSION_LABEL} BOT_ACCOUNT_FINGERPRINT=${accountFingerprint}`);
             console.log('BOT_STATE=whatsapp_connected');
-            await applyPresence(sock);
+            // SHAVIYA-XMD always-offline (plugins/alwaysoffline.js):
+            // load the saved state, register the per-message
+            // 'unavailable' hook, and send the initial presence now
+            // that the socket is connected. A failure here must never
+            // break the connect flow.
+            try {
+                const offMod = await import(pathToFileURL(path.join(PLUGINS_DIR, 'alwaysoffline.js')).href);
+                if (typeof offMod.applySavedOfflineState === 'function') {
+                    await offMod.applySavedOfflineState(sock, SESSION_KEY);
+                }
+            } catch (e) {
+                console.log('Always-offline apply failed:', e?.message || e);
+            }
             await saveSession();
             // Send the connection card to this connected WhatsApp account's own inbox.
             // Never route this notification to configured owner numbers.
