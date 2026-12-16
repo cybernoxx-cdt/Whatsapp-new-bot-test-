@@ -479,9 +479,6 @@ sessionAliveTimer.unref?.();
 let CALL_ON = config.autoCallDefault;
 let ALWAYS_OFFLINE = true;
 const ALWAYS_OFFLINE_KEY = `alwaysOffline:${SESSION_KEY}`;
-// Last time the offline presence was re-asserted (throttle for the
-// per-message hook below — one assert per 30s, not one per message).
-let lastOfflineAssertAt = 0;
 // Bot mode is stored per session in MongoDB (one mode per connected
 // number), the same way Always Offline is keyed. Default is Private.
 const BOT_MODE_KEY = `botMode:${SESSION_KEY}`;
@@ -541,15 +538,26 @@ async function loadSettings() {
     console.log(`🔐 Bot mode: ${BOT_MODE} (session ${SESSION_KEY})`);
 }
 
-// Presence, SHAVIYA-XMD style: presence updates ONLY — no account
-// privacy change. The old code also called updateLastSeenPrivacy('all')
-// and updateOnlinePrivacy('match_last_seen') on every connect, which
-// flipped the account's last-seen / online privacy one by one. Those
-// calls are gone: the account's privacy settings stay exactly as set on
-// the phone. Only the presence stanza ('unavailable' / 'available') is
-// sent. sendPresenceUpdate silently does nothing when creds.me.name is
-// empty (fresh pairing), so fall back to a raw presence node then.
+// Presence-silence (Always Offline ON): the bot emits NO <presence> stanza
+// at all — not 'available', not 'unavailable'. The account must behave
+// exactly like a normal WhatsApp with no bot installed: the owner's phone
+// alone drives presence (online only when the owner opens WhatsApp on the
+// phone). Any presence stanza from the bot risks fighting the phone's
+// natural presence — the old 'unavailable' re-asserts overrode the phone's
+// 'available' whenever they fired after it, and the library's bare
+// presence node on a push-name change (Elaina src/Socket/socket.js,
+// creds.update handler — a <presence> with NO type, i.e. 'available')
+// is a leak the app cannot intercept. So the app sends nothing while
+// silent mode is ON. No account privacy change either: the old code
+// called updateLastSeenPrivacy('all') + updateOnlinePrivacy(
+// 'match_last_seen') on every connect — those calls are gone, the
+// account's privacy settings stay exactly as set on the phone.
+// When silent mode is OFF (.alwaysoffline off), presence works normally
+// (sendPresenceUpdate / raw node fallback). sendPresenceUpdate silently
+// does nothing when creds.me.name is empty (fresh pairing), so fall back
+// to a raw presence node then — only in OFF mode.
 async function sendPresence(sock, type) {
+    if (ALWAYS_OFFLINE) return; // presence-silent: emit nothing
     if (sock.user?.name) return sock.sendPresenceUpdate(type);
     return sock.sendNode({ tag: 'presence', attrs: { name: 'Zero MD', type } });
 }
@@ -1966,6 +1974,25 @@ async function start() {
     sock.mediaCache = mediaCache;
     sock.public = BOT_MODE !== 'self';
 
+    // Presence-silence (Always Offline ON): neutralise the exported
+    // sendPresenceUpdate while silent mode is ON, so no app/plugin code
+    // can emit a presence stanza. Installed here — start() runs on every
+    // (re)connect — so a fresh socket gets it too. NOTE the residual the
+    // app cannot intercept: the library's own internal on-connect
+    // presence (Elaina src/Socket/chats.js, connection.update 'open' —
+    // a closure, not the exported function) still sends one
+    // 'unavailable' per connect because markOnlineOnConnect is false;
+    // that is 'unavailable', never 'available', and it does not make the
+    // account show online. The library's bare presence node on a
+    // push-name change (src/Socket/socket.js creds.update handler) is
+    // likewise internal. Both are library-level; the app itself emits
+    // zero presence stanzas while silent.
+    const rawSendPresenceUpdate = sock.sendPresenceUpdate.bind(sock);
+    sock.sendPresenceUpdate = async (type, toJid) => {
+        if (ALWAYS_OFFLINE) return; // presence-silent: emit nothing
+        return rawSendPresenceUpdate(type, toJid);
+    };
+
     // Keep a live contact JID cache for status audience construction.
     // Baileys does not guarantee sock.contacts exists unless an app store is bound.
     const statusContacts = new Map();
@@ -2038,22 +2065,6 @@ async function start() {
         for (const m of messages || []) {
             if (!m?.message) {
                 continue;
-            }
-            if (m.key?.remoteJid && m.key.remoteJid !== 'status@broadcast') {
-                // Always Offline (SHAVIYA-XMD style): re-assert
-                // 'unavailable' on every message so the bot never flips
-                // to online while active. SHAVIYA re-asserts on every
-                // message with a remoteJid, INCLUDING the bot's own
-                // sends (fromMe) — a reply must not leave the account
-                // showing online. No online pulse, no privacy change.
-                // Throttled to one assert per 30s so a busy group does
-                // not spam presence stanzas. (Elaina ignores the JID for
-                // 'unavailable'/'available' — the assert is global,
-                // which is what we want.)
-                if (ALWAYS_OFFLINE && Date.now() - lastOfflineAssertAt > 30000) {
-                    lastOfflineAssertAt = Date.now();
-                    void sendPresence(sock, 'unavailable').catch(() => {});
-                }
             }
             if (m.key?.remoteJid === 'status@broadcast') {
                 cacheStatus(m);

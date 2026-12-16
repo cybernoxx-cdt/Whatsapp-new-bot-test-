@@ -1,28 +1,32 @@
-// .alwaysoffline — Always Offline / Invisible Mode, SHAVIYA-XMD style.
+// .alwaysoffline — Presence-silent mode, SHAVIYA-XMD style.
 //
-// Ported from SHAVIYA-XMD `plugins/always-offline.js` (CommonJS `cmd()`
-// framework) into Zero MD's ESM plugin shape. What it keeps from SHAVIYA:
-//   * presence updates ONLY — no account privacy change. The old Zero MD
+// The account must behave exactly like a normal WhatsApp with NO bot
+// installed: the owner's phone alone drives presence (online only when
+// the owner opens WhatsApp on the phone). So when this mode is ON the bot
+// emits NO <presence> stanza at all — not 'available', not 'unavailable'.
+// The old 'unavailable' re-asserts are gone: they fought the phone's
+// natural presence (a bot 'unavailable' fired after the phone's
+// 'available' overrode it), and the library's bare presence node on a
+// push-name change (Elaina src/Socket/socket.js creds.update handler —
+// a <presence> with NO type, i.e. 'available') is a leak the app cannot
+// intercept. What the app CAN do — and does (index.js) — is emit zero
+// presence stanzas itself while silent: sendPresence() is a no-op,
+// the per-message re-assert hook is removed, and the exported
+// sendPresenceUpdate is neutralised on every (re)connect.
+// markOnlineOnConnect stays false, so the library's own internal
+// on-connect presence is 'unavailable', never 'available'.
+//   * Presence-silence ONLY — no account privacy change. The old Zero MD
 //     code called updateLastSeenPrivacy('all') + updateOnlinePrivacy(
-//     'match_last_seen') on every connect and pulsed 'available' for 15s
-//     after each incoming message, which made last-seen / online flip one
-//     by one. That is all removed (see index.js): the account's privacy
-//     settings stay exactly as set on the phone.
-//   * a re-assert on every incoming message (index.js messages.upsert,
-//     throttled to one per 30s) so the bot never flips to online while
-//     active — SHAVIYA's per-message hook, adapted to Elaina: Elaina's
-//     sendPresenceUpdate ignores the JID for 'unavailable'/'available'
-//     (src/Socket/chats.js — those types always send the global presence
-//     node), so the assert is global, which is what we want. The hook
-//     also fires on the bot's own sent messages (fromMe), exactly like
-//     SHAVIYA (which re-asserts on every message with a remoteJid),
-//     so a reply never leaves the account showing online.
+//     'match_last_seen') on every connect, which flipped the account's
+//     last-seen / online privacy one by one. Those calls are gone: the
+//     account's privacy settings stay exactly as set on the phone.
 //   * `.alwaysoffline on | off | status` (aliases .aoffline, .offlinemode).
 //   * SHAVIYA's `react: '👻'` on the command (a 👻 react on invocation).
 //   * Presence is applied once per on/off toggle, inside
-//     state.setAlwaysOffline (index.js applyPresence, with the
-//     fresh-pairing raw-node fallback) — no duplicate direct
-//     sendPresenceUpdate call here.
+//     state.setAlwaysOffline (index.js applyPresence, gated by the
+//     presence-silence check) — no duplicate direct sendPresenceUpdate
+//     call here. ON = silent (no presence stanzas); OFF = normal
+//     Baileys presence ('available' on connect / toggle).
 //
 // What differs from SHAVIYA (Zero MD conventions):
 //   * State lives in the bot's MongoDB `settings` collection, key
@@ -47,15 +51,17 @@ export default {
         try { await sock.sendMessage(jid, { react: { text: '👻', key: m.key } }); } catch {}
         const arg = String(args?.[0] || '').trim().toLowerCase();
         if (arg === 'on') {
-            // setAlwaysOffline already applies the presence (index.js
-            // applyPresence, with the fresh-pairing fallback) — no
-            // duplicate direct sendPresenceUpdate here.
+            // setAlwaysOffline saves the setting; presence-silence means
+            // no presence stanza is sent on toggle (index.js sendPresence
+            // is a no-op while silent) — the account behaves like a
+            // normal WhatsApp with no bot: the owner's phone alone
+            // drives presence.
             await state.setAlwaysOffline(true);
             return reply(
                 '👻 *Always Offline Mode — ON*\n\n'
                 + '✅ `Saved to MongoDB`\n'
                 + '✅ `Stays ON after restart`\n\n'
-                + '_Bot will now appear Offline / Invisible in all chats._'
+                + '_Bot sends no presence at all — the account behaves like a normal WhatsApp with no bot installed. Online only when you open WhatsApp on your phone._'
             );
         }
         if (arg === 'off') {
@@ -70,10 +76,10 @@ export default {
         const on = state.alwaysOffline === true;
         return reply(
             '👻 *Always Offline Mode*\n\n'
-            + `📡 *Current Status:* ${on ? '`👻 ON` — Offline / Invisible' : '`🟢 OFF` — Normal Online'}\n\n`
+            + `📡 *Current Status:* ${on ? '`👻 ON` — Presence-silent (no bot presence; phone drives Online)' : '`🟢 OFF` — Normal Online'}\n\n`
             + '*Usage:*\n'
-            + '`.alwaysoffline on` — Enable offline mode\n'
-            + '`.alwaysoffline off` — Disable offline mode\n'
+            + '`.alwaysoffline on` — Enable presence-silent mode\n'
+            + '`.alwaysoffline off` — Disable (normal presence)\n'
             + '`.alwaysoffline` — Check current status\n\n'
             + '💡 _State saved to MongoDB — survives restarts_'
         );
