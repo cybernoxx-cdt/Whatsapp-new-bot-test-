@@ -9,11 +9,10 @@ import { sendCarousel, carouselCard } from '../lib/carousel.js';
 // replies render). More options than this fall back to the native list.
 const MAX_QUICK_REPLY_BUTTONS = 4;
 
-// Bottom branding for this plugin (owner's word, 2026-12-16): bodies and
-// captions end with the quoted bold line; footers carry the plain text
-// (footers do not render markdown).
+// Bottom branding for this plugin (owner's word, 2026-12-16): the brand
+// appears exactly ONCE per message, as the last line of the body/caption.
+// Footers are left empty — the brand was showing twice (body + footer).
 const BRAND_LINE = '> *🍌 𝗪𝗮𝗹𝗮 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱𝗲𝗿 💦*';
-const BRAND_FOOTER = '🍌 𝗪𝗮𝗹𝗮 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱𝗲𝗿 💦';
 
 const API_BASE = 'https://sasa-dev-api.xyz';
 const API_KEY = process.env.SASA_DEV_API_KEY || '';
@@ -21,6 +20,15 @@ const TTL = 15 * 60 * 1000;
 const MAX_MEDIA_BYTES = 180 * 1024 * 1024;
 const sessions = new Map();
 let sequence = 0;
+
+// MULTI-SELECTION: downloads must NOT hold the session busy flag — a
+// download is tracked per action here, so only the SAME download is
+// deduped while every other tap on the menu still works in parallel.
+const inFlightDownloads = new Set(); // `${flowId}:fmt:${n}` currently downloading
+
+// Download endpoint, re-called at delivery time for a FRESH link — the
+// stored CDN link may have expired between the quality card and the tap.
+const DOWNLOAD_ENDPOINT = '/api/adult/xnxx/download';
 
 const clean = (v, max = 180) => String(v ?? '')
   .replace(/<[^>]*>/g, ' ')
@@ -30,6 +38,12 @@ const keyOf = c => getPluginSessionKey(c);
 const safeHttps = value => {
   try {
     const u = new URL(String(value || ''));
+    // Plain http links are upgraded to https instead of being dropped —
+    // the API sometimes returns http thumbnails and CDN links.
+    if (u.protocol === 'http:') {
+      u.protocol = 'https:';
+      if (u.port === '80') u.port = '';
+    }
     return u.protocol === 'https:' && !u.username && !u.password ? u.toString() : '';
   } catch { return ''; }
 };
@@ -94,7 +108,7 @@ function nativeRows(session, rows, title, buttonText = 'Choose Option') {
 async function sendNative(c, text, session, rows, title, buttonText) {
   const payload = {
     text,
-    footer: BRAND_FOOTER,
+    footer: '', // brand appears once only, in the body
     nativeFlow: nativeRows(session, rows, title, buttonText)
   };
   const sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
@@ -179,7 +193,7 @@ async function downloadMedia(url) {
   if (finalUrl.protocol !== 'https:') throw new Error('Unsafe media redirect rejected.');
   const type = (response.headers.get('content-type') || '').toLowerCase();
   if (type.includes('text/html') || type.includes('application/json')) {
-    throw new Error('The save URL returned a webpage/API response instead of a video file.');
+    throw new Error('The media link expired or was blocked — the server returned a webpage instead of a video file. Try another quality.');
   }
   const declared = Number(response.headers.get('content-length') || 0);
   if (declared > MAX_MEDIA_BYTES) throw new Error('The file exceeds the 180 MB limit. Use the direct save link.');
@@ -195,7 +209,7 @@ async function downloadMedia(url) {
   if (!total) throw new Error('The downloaded media file is empty.');
   const buffer = Buffer.concat(chunks, total);
   const isMp4 = buffer.length >= 8 && buffer.toString('ascii', 4, 8) === 'ftyp';
-  if (!isMp4 && !type.includes('video/')) throw new Error('The server did not return valid video media.');
+  if (!isMp4 && !type.includes('video/')) throw new Error('The server did not return valid video media — the download link may have expired. Try another quality.');
   return { buffer, size: total };
 }
 
@@ -223,7 +237,7 @@ function buildSearchCards(results, flowId) {
       image: { url: thumb },
       caption: '🎬 ' + clean(results[i].title, 70) + (meta ? '\n' + clean(meta, 60) : ''),
       buttonText: '▶ Select',
-      buttonId: 'xnxx:' + flowId + ':' + (i + 1)
+      buttonId: 'xnxx:' + flowId + ':result:' + (i + 1)
     }));
   }
   return cards;
@@ -234,8 +248,15 @@ function buildSearchCards(results, flowId) {
 // one result never breaks the search — it just skips that card.
 async function fetchOgImage(pageUrl) {
   try {
+    // Full browser headers — adult sites block the bot server's
+    // datacenter IP / non-browser UA, which is why the carousel was
+    // falling back to the native list live.
     const response = await fetch(pageUrl, {
-      headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0 (compatible; Zero-MD/1.0)' },
+      headers: {
+        accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'accept-language': 'en-US,en;q=0.9',
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+      },
       signal: AbortSignal.timeout(8000),
       redirect: 'follow'
     });
@@ -246,7 +267,13 @@ async function fetchOgImage(pageUrl) {
     const raw = (m?.[1] || '').trim();
     if (!raw) return '';
     const resolved = safeHttps(new URL(raw, pageUrl).toString());
-    return resolved && validThumb(resolved) ? resolved : '';
+    if (!resolved) return '';
+    // og:image may carry query params (?w=640) — only the pathname must
+    // not be a video/file download.
+    try {
+      const u = new URL(resolved);
+      return /\.(?:mp4|mkv|mp3|zip|pdf)$/i.test(u.pathname) ? '' : resolved;
+    } catch { return ''; }
   } catch { return ''; }
 }
 
@@ -285,20 +312,39 @@ async function sendQualityCard(c, session, title, options) {
   }));
   // Quality as quick-reply buttons (same as the cz movie-quality card):
   // one button per quality, ids use the same fmt scheme onMessage routes.
-  // More options than the cap, or a failed button send, fall back to the
-  // native list below — nothing breaks.
+  // More options than the cap fall back to the native list below.
   if (rows.length && rows.length <= MAX_QUICK_REPLY_BUTTONS) {
-    try {
-      const btn = new MB.Button(c.sock).setBody(caption).setFooter(BRAND_FOOTER);
-      if (session.thumb) btn.setImage(session.thumb);
+    // A bad thumbnail must never kill the buttons: setImage is wrapped
+    // on its own, and if the send still throws (image unfetchable) the
+    // buttons are retried ONCE without the image. The native list below
+    // is only a last resort.
+    const buildButton = (withImage) => {
+      const btn = new MB.Button(c.sock).setBody(caption).setFooter('');
+      if (withImage && session.thumb) {
+        try { btn.setImage(session.thumb); }
+        catch { /* bad thumbnail — send the buttons without an image */ }
+      }
       for (const row of rows) {
         btn.addReply(clean(row.title, 24), 'xnxx:' + session.id + ':' + row.id);
       }
-      const sent = await btn.send(c.jid, { quoted: c.m });
+      return btn;
+    };
+    const recordPrompt = (sent) => {
       const current = get(sessions, keyOf(c));
       if (current?.id === session.id && sent?.key?.id) {
         sessions.set(keyOf(c), { ...current, promptId: sent.key.id, at: Date.now() });
       }
+    };
+    try {
+      const sent = await buildButton(true).send(c.jid, { quoted: c.m });
+      recordPrompt(sent);
+      return sent;
+    } catch (error) {
+      console.warn('[XNXX BUTTONS] Quality buttons with image failed; retrying without image:', clean(error?.message || error, 140));
+    }
+    try {
+      const sent = await buildButton(false).send(c.jid, { quoted: c.m });
+      recordPrompt(sent);
       return sent;
     } catch (error) {
       console.warn('[XNXX BUTTONS] Quality buttons failed; falling back to native list:', clean(error?.message || error, 140));
@@ -307,13 +353,52 @@ async function sendQualityCard(c, session, title, options) {
   return sendNative(c, caption, session, rows, 'QUALITY', 'Choose Quality');
 }
 
-async function deliver(c, session, option) {
-  const file = await downloadMedia(option.url);
-  const safeName = clean(session.title, 90).replace(/[\\/:*?"<>|]/g, '_') || 'xnxx-video';
-  const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* `' + option.label +
-    '`\n💾 *Size:* `' + (file.size / 1048576).toFixed(1) + ' MB`\n' + BRAND_LINE;
-  await c.sock.sendMessage(c.jid, { video: file.buffer, mimetype: 'video/mp4', fileName: safeName + '.mp4', caption }, { quoted: c.m });
-  await react(c, '✅');
+// Fresh download URL at delivery time: the stored CDN link may have
+// expired between the quality card and the tap (signed links). Re-call
+// the download API for this video and take the matching quality's fresh
+// link; fall back to the stored link when the fresh call fails.
+// Never throws.
+async function freshDownloadUrl(session, option, optionIndex) {
+  if (!session.sourceUrl) return option.url;
+  try {
+    const body = await api(DOWNLOAD_ENDPOINT, { url: session.sourceUrl });
+    const fresh = parseDownloads(body);
+    const match = fresh.find(o => o.label === option.label) || fresh[optionIndex];
+    if (match?.url) return match.url;
+  } catch (error) {
+    console.warn('[XNXX FRESH] Fresh URL failed; using stored link:', clean(error?.message || error, 140));
+  }
+  return option.url;
+}
+
+async function deliver(c, session, option, optionIndex) {
+  // A failed quality auto-tries the NEXT quality option once before
+  // giving up — never silently send nothing.
+  const attempts = [{ option, index: optionIndex }];
+  const next = session.options?.[optionIndex + 1];
+  if (next) attempts.push({ option: next, index: optionIndex + 1 });
+  let lastError = null;
+  for (const attempt of attempts) {
+    try {
+      const url = await freshDownloadUrl(session, attempt.option, attempt.index);
+      const file = await downloadMedia(url);
+      const safeName = clean(session.title, 90).replace(/[\\/:*?"<>|]/g, '_') || 'xnxx-video';
+      const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* `' + attempt.option.label +
+        '`\n💾 *Size:* `' + (file.size / 1048576).toFixed(1) + ' MB`\n' + BRAND_LINE;
+      await c.sock.sendMessage(c.jid, {
+        video: file.buffer,
+        mimetype: 'video/mp4',
+        fileName: safeName + '.mp4',
+        caption
+      }, { quoted: c.m });
+      await react(c, '✅');
+      return;
+    } catch (error) {
+      lastError = error;
+      console.warn('[XNXX DELIVER] Quality failed:', clean(error?.message || error, 140));
+    }
+  }
+  throw lastError || new Error('The download failed.');
 }
 
 export default {
@@ -348,7 +433,7 @@ export default {
       }
       if (cards.length >= 2) {
         const sent = await sendCarousel(c.sock, c.jid,
-          { body: formatSearch(query, results), footer: BRAND_FOOTER, cards }, c.m);
+          { body: formatSearch(query, results), footer: '', cards }, c.m);
         if (sent) {
           const current = get(sessions, key);
           if (current?.id === session.id && sent?.key?.id) {
@@ -391,7 +476,7 @@ export default {
         const body = await api('/api/adult/xnxx/download', { url: page });
         const options = parseDownloads(body);
         if (!options.length) return say(c, '❌ The API did not return low/high or saveLow/saveHigh links.');
-        save(sessions, key, { id: session.id, mode: 'formats', title: session.title, thumb: session.thumb || '', options, results: session.results });
+        save(sessions, key, { id: session.id, mode: 'formats', title: session.title, thumb: session.thumb || '', sourceUrl: page, options, results: session.results });
         const current = get(sessions, key);
         return sendQualityCard(c, current, current.title, current.options);
       } catch (error) {
@@ -412,13 +497,46 @@ export default {
     if (match && Number(match[1]) !== session.id) return false;
     const kind = match?.[2];
     const index = Number(match ? match[3] : value) - 1;
+    const mode = kind === 'result' ? 'results' : kind === 'fmt' ? 'formats' : session.mode;
+    // DOWNLOAD (quality tap) — multi-selection: runs WITHOUT holding the
+    // session busy flag, so other taps on the same menu keep working while
+    // this download runs. Only the SAME download action is deduped.
+    if (mode === 'formats') {
+      const option = session.options?.[index];
+      if (!option) {
+        await say(c, '❌ Invalid quality selection.');
+        return true;
+      }
+      const dlKey = session.id + ':fmt:' + (index + 1);
+      if (inFlightDownloads.has(dlKey)) {
+        await say(c, '⏳ *Already downloading this one…*\nPlease wait, it will arrive shortly.');
+        return true;
+      }
+      inFlightDownloads.add(dlKey);
+      // Snapshot the session at tap time — it may move on while this
+      // download runs (another result tap replaces the options).
+      const snapshot = { ...session };
+      try {
+        await react(c, '⏳');
+        await deliver(c, snapshot, option, index);
+      } catch (error) {
+        console.error('[XNXX] Delivery:', error?.stack || error);
+        await say(c, '❌ *XNXX Error*\n' + clean(error?.message || 'Unknown error', 220));
+      } finally {
+        inFlightDownloads.delete(dlKey);
+      }
+      return true;
+    }
+
+    // NAVIGATION (result tap) — a short busy only while the next card is
+    // being sent, never across a download.
     if (session.busy) return true;
     sessions.set(key, { ...session, busy: true, at: Date.now() });
     try {
-      const mode = kind === 'result' ? 'results' : kind === 'fmt' ? 'formats' : session.mode;
       if (mode === 'results') {
         const item = session.results[index];
         if (!item) { await say(c, '❌ Invalid result selection.'); return true; }
+        await react(c, '⏳');
         if (!item.url) {
           save(sessions, key, { id: session.id, mode: 'await_url', title: item.title, thumb: item.thumb || '', query: session.query, results: session.results });
           await say(c, '⚠️ The search API did not return a URL for this result.\n\n*' + clean(item.title, 140) + '*\n\nReply with the public XNXX page URL of this video. The download API will then resolve the qualities.');
@@ -429,17 +547,9 @@ export default {
         const body = await api('/api/adult/xnxx/download', { url: page });
         const options = parseDownloads(body);
         if (!options.length) { await say(c, '❌ The API did not return download options.'); return true; }
-        save(sessions, key, { id: session.id, mode: 'formats', title: item.title, thumb: item.thumb, options, results: session.results });
+        save(sessions, key, { id: session.id, mode: 'formats', title: item.title, thumb: item.thumb, sourceUrl: page, options, results: session.results });
         const current = get(sessions, key);
         await sendQualityCard(c, current, current.title, current.options);
-        return true;
-      }
-      if (mode === 'formats') {
-        // One button per quality — a tap sends that quality straight away
-        // as a playable video (no Video/Document second step).
-        const option = session.options?.[index];
-        if (!option) { await say(c, '❌ Invalid quality selection.'); return true; }
-        await deliver(c, session, option);
         return true;
       }
       return false;
