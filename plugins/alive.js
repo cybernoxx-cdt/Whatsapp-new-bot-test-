@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 
 const ALIVE_IMAGE_URL = 'https://pomf2.lain.la/f/z1cjo9x8.jpg';
-const ALIVE_AUDIO_URL = 'https://pomf2.lain.la/f/hn8lbzok.mp3';
+const ALIVE_AUDIO_URL = 'https://file.dnuz.top/0aj49q.opus'; // production alive song (user-provided, already OGG Opus)
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 18 * 1024 * 1024;
 
@@ -85,13 +85,22 @@ async function downloadAsset(url, maxBytes) {
 
 // Fetch + convert both static assets in parallel, once. Only successes
 // are cached; a failure leaves that slot empty so the next call retries.
+// The audio URL is already OGG Opus (user-provided .opus file), so it is
+// used as-is after an OggS magic check — no ffmpeg re-encode (faster first
+// call, no lossy re-encode). A non-Opus URL still goes through ffmpeg.
 async function warmupAssets() {
     if (cachedImage && cachedVoice) return;
     if (!warmupPromise) {
         warmupPromise = (async () => {
+            const audioStep = ALIVE_AUDIO_URL.endsWith('.opus')
+                ? downloadAsset(ALIVE_AUDIO_URL, MAX_AUDIO_BYTES).then(buf => {
+                    if (buf.toString('ascii', 0, 4) !== 'OggS') throw new Error('Downloaded audio is not a valid OGG voice note');
+                    return buf;
+                })
+                : downloadAsset(ALIVE_AUDIO_URL, MAX_AUDIO_BYTES).then(convertToVoiceNote);
             const [imageResult, audioResult] = await Promise.allSettled([
                 cachedImage ? null : downloadAsset(ALIVE_IMAGE_URL, MAX_IMAGE_BYTES),
-                cachedVoice ? null : downloadAsset(ALIVE_AUDIO_URL, MAX_AUDIO_BYTES).then(convertToVoiceNote),
+                cachedVoice ? null : audioStep,
             ]);
             if (imageResult.status === 'fulfilled' && imageResult.value) {
                 cachedImage = imageResult.value;
