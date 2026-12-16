@@ -1990,6 +1990,13 @@ async function start() {
         pairRequested = true;
         if (process.env.GITHUB_ACTIONS) {
             console.log('🔐 GitHub Actions: pairing code output is disabled. Add SESSION_ID as a repository secret or provide auth_baileys/creds.json in a private runtime.');
+            // W8: an unregistered session in GitHub Actions can never pair —
+            // nobody can scan a QR code here — so Baileys would loop forever
+            // on QR refs (408 "QR refs attempts ended" → reconnect → 408 …)
+            // with no cap on attempts. Fail fast as terminal instead, so the
+            // supervisor marks this slot logged-out/invalid and stops it.
+            console.log('⛔ No registered session for this slot in GitHub Actions — exiting (terminal). Re-pair and set SESSION_ID as a secret.');
+            process.exit(78);
         } else {
             pairAttempts++;
             await sleep(3000);

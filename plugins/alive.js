@@ -69,18 +69,31 @@ async function convertToVoiceNote(input) {
     });
 }
 
-async function downloadAsset(url, maxBytes) {
-    const response = await fetch(url, {
-        redirect: 'follow',
-        signal: AbortSignal.timeout(15000),
-        headers: { 'user-agent': 'Zero-MD/1.0' },
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const declaredLength = Number(response.headers.get('content-length') || 0);
-    if (declaredLength > maxBytes) throw new Error('Asset exceeds configured size limit');
-    const data = Buffer.from(await response.arrayBuffer());
-    if (!data.length || data.length > maxBytes) throw new Error('Invalid or oversized asset');
-    return data;
+async function downloadAsset(url, maxBytes, attempts = 2) {
+    // One retry: a transient 403/5xx from the file host (seen live on the
+    // first .alive after the voice-notes push) must not cost the user the
+    // voice note — the next .alive would retry anyway, but the first call
+    // should already have it.
+    let lastError;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+        try {
+            const response = await fetch(url, {
+                redirect: 'follow',
+                signal: AbortSignal.timeout(15000),
+                headers: { 'user-agent': 'Zero-MD/1.0' },
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const declaredLength = Number(response.headers.get('content-length') || 0);
+            if (declaredLength > maxBytes) throw new Error('Asset exceeds configured size limit');
+            const data = Buffer.from(await response.arrayBuffer());
+            if (!data.length || data.length > maxBytes) throw new Error('Invalid or oversized asset');
+            return data;
+        } catch (error) {
+            lastError = error;
+            if (attempt + 1 < attempts) await new Promise(r => setTimeout(r, 1000));
+        }
+    }
+    throw lastError || new Error('Asset download failed');
 }
 
 // Fetch + convert both static assets in parallel, once. Only successes
