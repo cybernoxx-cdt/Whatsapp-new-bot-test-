@@ -8,7 +8,6 @@ const API_KEY = process.env.SASA_DEV_API_KEY || '';
 const TTL = 15 * 60 * 1000;
 const MAX_MEDIA_BYTES = 180 * 1024 * 1024;
 const sessions = new Map();
-const ageAccepted = new Map();
 let sequence = 0;
 
 const clean = (v, max = 180) => String(v ?? '')
@@ -194,7 +193,7 @@ async function deliver(c, session, option, format) {
 export default {
   name: 'xnxx',
   aliases: ['xnxxsearch', 'xsearch'],
-  desc: '18+ XNXX search with native quality and media-format selection',
+  desc: 'XNXX search with native quality and media-format selection',
   category: 'download',
   ownerOnly: false,
   hidden: false,
@@ -202,14 +201,7 @@ export default {
   async run(c) {
     const key = keyOf(c);
     const query = clean(c.text, 120);
-    if (/^(18\+|yes|confirm|accept)$/i.test(query)) {
-      save(ageAccepted, key, { accepted: true });
-      return say(c, '🔞 *18+ access confirmed for this chat for 15 minutes.*\nUse: ' + c.prefix + 'xnxx <search query>');
-    }
-    if (!get(ageAccepted, key)) {
-      return say(c, '🔞 *18+ CONTENT GATE*\n\nThis command is for adults only. Only if you are 18 or older:\n\n' + c.prefix + 'xnxx 18+\n\nConfirmation is valid for this chat only, for 15 minutes.');
-    }
-    if (!query) return say(c, '🔎 *XNXX SEARCH*\n\nUsage: ' + c.prefix + 'xnxx <query>\n\n> 🔞 18+ only • Zero MD');
+    if (!query) return say(c, '🔎 *XNXX SEARCH*\n\nUsage: ' + c.prefix + 'xnxx <query>\n\n> Zero MD');
 
     try {
       await say(c, '🔎 *XNXX Search*\nSearching: ' + query);
@@ -223,7 +215,7 @@ export default {
         title: (i + 1) + '. ' + item.title,
         description: item.meta || 'Select this result'
       }));
-      const text = '╭━━〔 🔞 XNXX SEARCH 〕━━╮\n\n🔎 *Query:* ' + query +
+      const text = '╭━━〔 XNXX SEARCH 〕━━╮\n\n🔎 *Query:* ' + query +
         '\n📦 *Results:* ' + results.length + '\n\nSelect a video from the native menu.\n⏳ Expires in 15 minutes\n\n> ✦ Zero MD';
       await sendNative(c, text, session, rows, 'SEARCH RESULTS', 'Select Video');
     } catch (error) {
@@ -234,7 +226,6 @@ export default {
 
   async onMessage(c) {
     const key = keyOf(c);
-    if (!get(ageAccepted, key)) return false;
     const session = get(sessions, key);
     if (!session) return false;
     const value = String(c.text || '').trim();
