@@ -212,6 +212,29 @@ function safeJilPage(value) {
   return safeHttps(value);
 }
 
+// Resolve a video page URL to a download link via the dl API.
+// NOTE: do NOT pass `raw: 1` here. On the SASA DEV API `raw=1` means
+// "redirect to the raw media file", so the API answers with an HTTP
+// redirect instead of JSON — and this helper expects JSON. The fetch
+// follows the redirect to a media host the bot server cannot reach, so
+// every dl call threw "fetch failed" (run #910: All Videos failed for
+// every video on the page). Without `raw` the API returns the JSON
+// { result: { download, title, image, duration, quality } } that
+// parseDownload reads, and downloadMedia() fetches the file itself —
+// the same shape the working ph/xv download endpoints use.
+async function resolveDownload(page) {
+  try {
+    const body = await api('/api/media/jilhub/dl', { url: page });
+    return parseDownload(body);
+  } catch (error) {
+    // Log the exact request (key redacted) so a live failure shows what
+    // was actually fetched. Never log the API key.
+    console.error('[JILHUB] dl failed:', 'GET /api/media/jilhub/dl?apikey=[redacted]&url=' +
+      encodeURIComponent(page), '|', error?.message || error);
+    throw error;
+  }
+}
+
 async function downloadMedia(url) {
   const safe = safeHttps(url);
   if (!safe) throw new Error('The download URL is not a valid HTTPS link.');
@@ -349,9 +372,7 @@ export default {
       session.mode = 'resolving';
       session.at = Date.now();
       try {
-        // raw=1 keeps the stream endpoint style the API documented
-        const body = await api('/api/media/jilhub/dl', { url: page, raw: 1 });
-        const dl = parseDownload(body);
+        const dl = await resolveDownload(page);
         if (!dl) return say(c, '❌ The API did not return a download/stream link.');
         await deliver(c, session, dl);
         return true;
@@ -413,6 +434,7 @@ export default {
           return true;
         }
         let sent = 0;
+        let dlFailed = 0;
         for (const item of results) {
           try {
             const page = safeJilPage(item.url);
@@ -420,15 +442,20 @@ export default {
               console.error('[JILHUB] All: skip (no page URL):', clean(item?.title, 80));
               continue;
             }
-            let body;
+            let dl;
             try {
-              body = await api('/api/media/jilhub/dl', { url: page, raw: 1 });
+              dl = await resolveDownload(page);
             } catch (error) {
               // One fresh retry before skipping this video.
               console.error('[JILHUB] All: dl retry:', clean(item?.title, 80), error?.message || error);
-              body = await api('/api/media/jilhub/dl', { url: page, raw: 1 });
+              try {
+                dl = await resolveDownload(page);
+              } catch (retryError) {
+                dlFailed++;
+                console.error('[JILHUB] All: dl failed:', clean(item?.title, 80), retryError?.message || retryError);
+                continue;
+              }
             }
-            const dl = parseDownload(body);
             if (!dl) {
               console.error('[JILHUB] All: skip (no download link):', clean(item?.title, 80));
               continue;
@@ -440,7 +467,13 @@ export default {
           }
         }
         if (sent === 0) {
-          await say(c, '❌ *Jilhub Error*\nCould not download any video on this page.');
+          // Name the cause: if the dl API itself failed for every video,
+          // say so — the download service did not respond.
+          if (dlFailed > 0) {
+            await say(c, '❌ *Jilhub Error*\nThe Jilhub download service did not respond. Please try again later.');
+          } else {
+            await say(c, '❌ *Jilhub Error*\nCould not download any video on this page.');
+          }
         } else {
           await react(c, '✅');
         }
@@ -495,8 +528,7 @@ export default {
 
         // Instant feedback while the download runs.
         await react(c, '⏳');
-        const body = await api('/api/media/jilhub/dl', { url: page, raw: 1 });
-        const dl = parseDownload(body);
+        const dl = await resolveDownload(page);
         if (!dl) {
           await say(c, '❌ The API did not return a download/stream link.');
           return true;

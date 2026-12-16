@@ -70,7 +70,7 @@ async function convert(buffer, filter) {
 }
 export default {
   name:'vchange',
-  aliases:['voice','voicechanger','vc'],
+  aliases:['voicechanger','vc'],
   desc:'Change a replied voice note into different voice effects',
   category:'media',
   ownerOnly:false,

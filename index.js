@@ -1854,7 +1854,12 @@ function startServer() {
     if (process.env.DISABLE_SERVER === 'true') return;
     const app = express();
     app.get('/', (req, res) => res.send(`${config.botName} is running ✅`));
-    app.listen(config.port, '0.0.0.0', () => console.log(`🌐 Server listening on 0.0.0.0:${config.port}`));
+    // A listen failure (e.g. EADDRINUSE on a shared host) must not kill
+    // the worker: the health server is cosmetic, WhatsApp is the job.
+    // Without this handler the server's 'error' event is uncaught and
+    // takes the whole session down into a supervisor restart loop.
+    const server = app.listen(config.port, '0.0.0.0', () => console.log(`🌐 Server listening on 0.0.0.0:${config.port}`));
+    server.on('error', (e) => console.log(`⚠️ Health server unavailable (port ${config.port}: ${e?.message || e}); continuing without it.`));
 }
 
 // ================= START =================

@@ -3,7 +3,7 @@
 // Requires SASA_DEV_API_KEY in the runtime environment.
 import { MB } from '@rexxhayanasi/elaina-baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
-import { sendCarousel, carouselCard } from '../lib/carousel.js';
+import { sendCarousel, carouselCard, verifyImageUrl } from '../lib/carousel.js';
 
 // Quick-reply buttons cap — matches the proven .mode buttons (4 quick
 // replies render). More options than this fall back to the native list.
@@ -272,8 +272,12 @@ async function fetchOgImage(pageUrl) {
     // not be a video/file download.
     try {
       const u = new URL(resolved);
-      return /\.(?:mp4|mkv|mp3|zip|pdf)$/i.test(u.pathname) ? '' : resolved;
+      if (/\.(?:mp4|mkv|mp3|zip|pdf)$/i.test(u.pathname)) return '';
     } catch { return ''; }
+    // The og:image URL was unverified until now — a dead/blocked link
+    // would poison the whole carousel at send time, so verify it
+    // actually serves an image before letting it become a thumbnail.
+    return (await verifyImageUrl(resolved)) ? resolved : '';
   } catch { return ''; }
 }
 
