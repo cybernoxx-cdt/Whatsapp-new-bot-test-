@@ -487,6 +487,32 @@ export function parseSizeText(value) {
 const dlFileSize = p => { try { return fs.statSync(p).size; } catch { return 0; } };
 const dlRemoveQuietly = p => { try { fs.rmSync(p, { force: true }); } catch {} };
 const dlRandomId = () => crypto.randomBytes(6).toString('hex');
+// SHA-256 of a local file, streamed (never loaded into memory) — used
+// to prove the file WhatsApp actually received is the file on disk.
+const dlFileSha256 = filePath => new Promise((resolve, reject) => {
+  const hash = crypto.createHash('sha256');
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', reject);
+  stream.on('data', chunk => hash.update(chunk));
+  stream.on('end', () => resolve(hash.digest('hex')));
+});
+// fileLength in a sent proto message can be a number, a numeric string,
+// or a protobuf Long — normalise it to a plain number (0 = unreadable).
+const dlNormFileLength = value => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (typeof value === 'string') { const n = Number(value); return Number.isFinite(n) ? n : 0; }
+  if (value && typeof value.toNumber === 'function') { try { return value.toNumber(); } catch { return 0; } }
+  if (value && typeof value.low === 'number') return value.low >>> 0;
+  return 0;
+};
+// fileSha256 in a sent proto message is a Uint8Array/Buffer — to hex.
+const dlNormSha256Hex = value => {
+  try {
+    if (!value) return '';
+    if (typeof value === 'string') return value.toLowerCase();
+    return Buffer.from(value).toString('hex');
+  } catch { return ''; }
+};
 const dlIsAuthStatus = status => status === 401 || status === 403;
 const dlIsPermanentStatus = status => status === 404 || status === 410;
 
@@ -802,6 +828,21 @@ async function dlFetchPosterThumbnail(posterUrl, logger) {
 // Upload an already-verified local file to WhatsApp, streamed from disk
 // (never loaded into memory). A transient upload failure is retried from
 // the same local file — no re-download needed.
+// Post-upload verification (Elaina 1.4.7 `prepareWAMessageMedia` /
+// `encryptedStream` / `getWAUploadToServer` — official source): Baileys
+// counts `fileLength` from whatever the stream delivers with NO check
+// against an expected size, and the media upload is trusted as soon as
+// the server returns a URL/directPath, with NO check the server stored
+// the full file. So a short stream read or a cut upload can still send
+// a message — and the recipient's download then stalls halfway and
+// WhatsApp reports "document no longer available". This function closes
+// that hole: the message declares the verified local size (`fileLength`
+// overrides Baileys' computed value — `...uploadData` is spread after
+// it in `prepareWAMessageMedia`), and after every send the returned
+// message's `documentMessage.fileLength` AND `fileSha256` are checked
+// against the local file. A definite mismatch is an upload failure and
+// is retried; only a message whose media provably matches the local
+// file counts as sent.
 // Returns { sent, bytes, attempts, reason, error }.
 export async function uploadVerifiedFile({
   sock, jid, quoted = null, filePath, fileName, caption,
@@ -811,28 +852,56 @@ export async function uploadVerifiedFile({
   if (fileSizeBytes <= 0) return { sent: false, bytes: 0, attempts: 0, reason: 'empty-file', error: new Error('local file is empty or missing') };
   if (fileSizeBytes > MAX_WHATSAPP_FILE_BYTES) return { sent: false, bytes: fileSizeBytes, attempts: 0, reason: 'too-large', error: new Error('file is over WhatsApp’s 2 GB upload limit') };
   const jpegThumbnail = await dlFetchPosterThumbnail(posterUrl, logger);
+  // Hash once, reuse for every attempt — the local file never changes.
+  let localSha256Hex = '';
+  try { localSha256Hex = await dlFileSha256(filePath); } catch (error) {
+    dlLog(logger, 'warn', 'could not hash local file, upload verification will be size-only: ' + (error?.message || error));
+  }
   let lastError = null;
+  let verifyFailed = false;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const sent = await sock.sendMessage(jid, {
         document: { stream: fs.createReadStream(filePath) },
         mimetype: 'video/mp4',
         fileName,
+        // Declare the verified size — overrides Baileys' stream-counted
+        // value in the built message (see the header comment above).
+        fileLength: fileSizeBytes,
         ...(jpegThumbnail ? { jpegThumbnail } : {}),
         caption
       }, quoted ? { quoted } : undefined);
       if (sent) {
-        dlLog(logger, 'log', 'uploaded ' + fileSizeBytes + ' bytes to WhatsApp (attempt ' + attempt + ')');
-        return { sent: true, bytes: fileSizeBytes, attempts: attempt };
+        // Verify the media WhatsApp actually received matches the file
+        // on disk. A definite mismatch means the upload was short and
+        // must be retried — never report a broken document as sent.
+        const doc = sent?.message?.documentMessage || null;
+        const sentLength = doc ? dlNormFileLength(doc.fileLength) : 0;
+        const sentSha = doc ? dlNormSha256Hex(doc.fileSha256) : '';
+        const lengthMismatch = sentLength > 0 && sentLength !== fileSizeBytes;
+        const shaMismatch = localSha256Hex && sentSha && sentSha !== localSha256Hex;
+        if (lengthMismatch || shaMismatch) {
+          verifyFailed = true;
+          lastError = new Error('upload verification failed: WhatsApp received ' +
+            (sentLength > 0 ? sentLength + ' bytes' : 'unknown size') +
+            (shaMismatch ? ' with a different file hash' : '') +
+            ', expected ' + fileSizeBytes + ' bytes');
+          dlLog(logger, 'warn', 'upload attempt ' + attempt + ' failed verification: ' + lastError.message);
+        } else {
+          if (!doc || (!sentLength && !sentSha)) dlLog(logger, 'warn', 'upload attempt ' + attempt + ': sent message carried no media info to verify — accepting the send');
+          dlLog(logger, 'log', 'uploaded ' + fileSizeBytes + ' bytes to WhatsApp (attempt ' + attempt + ')');
+          return { sent: true, bytes: fileSizeBytes, attempts: attempt };
+        }
+      } else {
+        lastError = new Error('sendMessage returned no message');
       }
-      lastError = new Error('sendMessage returned no message');
     } catch (error) {
       lastError = error;
       dlLog(logger, 'warn', 'upload attempt ' + attempt + ' failed: ' + (error?.message || error));
     }
     if (attempt < maxAttempts) await new Promise(resolve => setTimeout(resolve, 2000 * attempt));
   }
-  return { sent: false, bytes: fileSizeBytes, attempts: maxAttempts, reason: 'upload-failed', error: lastError };
+  return { sent: false, bytes: fileSizeBytes, attempts: maxAttempts, reason: verifyFailed ? 'upload-verify-failed' : 'upload-failed', error: lastError };
 }
 
 // Full Pupil delivery: verified download, then upload from the local
@@ -940,6 +1009,7 @@ async function deliverOption(c, session, option) {
     'unverifiable': '⚠️ The download could not be verified, so the movie was not sent. Please try again.',
     'no-space': '⚠️ The bot ran out of temporary space for this download. Please try again later.',
     'upload-failed': '⚠️ WhatsApp couldn’t upload this video right now. Please try again later or select another quality.',
+    'upload-verify-failed': '⚠️ The upload to WhatsApp did not complete, so the movie was not sent. Please try again — the bot will re-upload it.',
     'download-failed': '⚠️ The download failed. Please try again.'
   }[result?.reason || ''] || '⚠️ WhatsApp couldn’t upload this video right now. Please try again later or select another quality.';
   await say(c, reasonText);

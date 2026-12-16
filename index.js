@@ -1701,13 +1701,11 @@ async function executeCommand(sock, m) {
     // Silent commands (group management): non-owners get no response at all.
     if (!isOwner && plugin?.silent) return;
     if (!isOwner && (!inAllowedChat || BOT_MODE === 'self')) {
+        // Non-owners get NO reply in ANY mode — not even a notice. The
+        // block is only logged to the console, never sent to the chat.
+        // (Before this, inbox/group mode sent a "🔒 Owner-only mode is
+        // enabled" message into the group/inbox, which must never go out.)
         console.log(`${SESSION_LABEL} 🔒 Command blocked (mode=${BOT_MODE}, owner=false, group=${isGroupChat})`);
-        // Self mode is fully silent for non-owners: only the bot number and
-        // owner number can use commands, everyone else gets no reply at all.
-        if (BOT_MODE === 'self') return;
-        await sock.sendMessage(jid, {
-            text: `🔒 Owner-only mode is enabled (current mode: ${BOT_MODE}).\\nThis command was not run because this sender is not recognized as an owner.`
-        }, { quoted: m }).catch(() => {});
         return;
     }
 
