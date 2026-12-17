@@ -504,8 +504,8 @@ async function loadSettings() {
                 await Setting.findOneAndUpdate({ key: BOT_MODE_KEY }, { value: BOT_MODE }, { upsert: true });
                 await Setting.findOneAndUpdate({ key: BOT_MODE_CONFIGURED_KEY }, { value: true }, { upsert: true });
             }
-            const connectImage = await Setting.findOne({ key: 'connectImageUrl' });
-            const menuImage = await Setting.findOne({ key: 'menuImageUrl' });
+            const connectImage = await Setting.findOne({ key: 'connectImageUrlV1' });
+            const menuImage = await Setting.findOne({ key: 'menuImageUrlV1' });
             CONNECT_IMAGE_URL = connectImage?.value || DEFAULT_CONNECT_IMAGE;
             MENU_IMAGE_URL = menuImage?.value || DEFAULT_MENU_IMAGE;
         } else if (fs.existsSync(SETTINGS_FILE)) {
@@ -556,8 +556,8 @@ async function saveImageSettings() {
     try {
         if (dbOn()) {
             await Promise.all([
-                Setting.findOneAndUpdate({ key: 'connectImageUrl' }, { value: CONNECT_IMAGE_URL }, { upsert: true }),
-                Setting.findOneAndUpdate({ key: 'menuImageUrl' }, { value: MENU_IMAGE_URL }, { upsert: true }),
+                Setting.findOneAndUpdate({ key: 'connectImageUrlV1' }, { value: CONNECT_IMAGE_URL }, { upsert: true }),
+                Setting.findOneAndUpdate({ key: 'menuImageUrlV1' }, { value: MENU_IMAGE_URL }, { upsert: true }),
             ]);
         } else {
             fs.mkdirSync('./data', { recursive: true });
