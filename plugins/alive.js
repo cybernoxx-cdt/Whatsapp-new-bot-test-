@@ -12,25 +12,22 @@
 import { formatUptime } from '../lib/plugin-utils.js';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ALIVE_IMAGE_BASE64 } from '../lib/alive-image-data.js';
 
 const ALIVE_IMAGE_URL = 'https://pomf2.lain.la/f/z1cjo9x8.jpg';
 const ALIVE_AUDIO_URL = 'https://file.dnuz.top/0aj49q.opus'; // production alive song (user-provided, already OGG Opus)
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 18 * 1024 * 1024;
 
-// The Alive image is bundled in the repo (assets/alive.jpg). pomf2.lain.la
-// is unreachable from the GitHub Actions runner — every .alive logged
-// "[ALIVE IMAGE] Download failed: fetch failed" and the card fell back to
-// text — so the image is read from disk first and the URL is only a
-// fallback if the bundled file is missing.
-const BUNDLED_IMAGE_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'alive.jpg');
-
+// The Alive image is bundled in the repo (lib/alive-image-data.js, base64
+// — same pattern as lib/menu-voice-data.js). pomf2.lain.la is unreachable
+// from the GitHub Actions runner — every .alive logged "[ALIVE IMAGE]
+// Download failed: fetch failed" and the card fell back to text — so the
+// bundled image is used first and the URL is only a fallback if the
+// bundled data is missing.
 function loadBundledImage() {
     try {
-        const buf = readFileSync(BUNDLED_IMAGE_PATH);
+        const buf = Buffer.from(ALIVE_IMAGE_BASE64, 'base64');
         if (buf.length && buf.length <= MAX_IMAGE_BYTES) return buf;
     } catch {}
     return null;
