@@ -12,11 +12,35 @@
 import { formatUptime } from '../lib/plugin-utils.js';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const ALIVE_IMAGE_URL = 'https://pomf2.lain.la/f/z1cjo9x8.jpg';
 const ALIVE_AUDIO_URL = 'https://file.dnuz.top/0aj49q.opus'; // production alive song (user-provided, already OGG Opus)
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 18 * 1024 * 1024;
+
+// The Alive image is bundled in the repo (assets/alive.jpg). pomf2.lain.la
+// is unreachable from the GitHub Actions runner — every .alive logged
+// "[ALIVE IMAGE] Download failed: fetch failed" and the card fell back to
+// text — so the image is read from disk first and the URL is only a
+// fallback if the bundled file is missing.
+const BUNDLED_IMAGE_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'alive.jpg');
+
+function loadBundledImage() {
+    try {
+        const buf = readFileSync(BUNDLED_IMAGE_PATH);
+        if (buf.length && buf.length <= MAX_IMAGE_BYTES) return buf;
+    } catch {}
+    return null;
+}
+
+async function loadAliveImage() {
+    const bundled = loadBundledImage();
+    if (bundled) return bundled;
+    return downloadAsset(ALIVE_IMAGE_URL, MAX_IMAGE_BYTES);
+}
 
 // In-memory cache for the static assets. The image is the card header,
 // the voice is the pre-converted OGG voice note (converted once, not on
@@ -112,7 +136,7 @@ async function warmupAssets() {
                 })
                 : downloadAsset(ALIVE_AUDIO_URL, MAX_AUDIO_BYTES).then(convertToVoiceNote);
             const [imageResult, audioResult] = await Promise.allSettled([
-                cachedImage ? null : downloadAsset(ALIVE_IMAGE_URL, MAX_IMAGE_BYTES),
+                cachedImage ? null : loadAliveImage(),
                 cachedVoice ? null : audioStep,
             ]);
             if (imageResult.status === 'fulfilled' && imageResult.value) {
