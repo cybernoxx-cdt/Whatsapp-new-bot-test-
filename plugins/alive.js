@@ -205,7 +205,10 @@ export default {
         // Voice note is an optional second message, sent from the cached
         // pre-converted OGG — no download, no ffmpeg, no waiting.
         // Its failure must not cancel the Alive card (already sent).
+        // Brief pause first — card + voice note back-to-back can trip
+        // WhatsApp throttling and delay delivery of one of them.
         if (cachedVoice) {
+            await new Promise(r => setTimeout(r, 800));
             try {
                 await sock.sendMessage(jid, {
                     audio: cachedVoice,
