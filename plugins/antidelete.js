@@ -154,7 +154,24 @@ async function cacheMessage(sock, message) {
   if (hasViewOnce(message.message)) return;
 
   const content = unwrap(message.message);
-  if (!content || content.protocolMessage || content.senderKeyDistributionMessage) return;
+  if (!content) return;
+  // A REVOKE protocolMessage also arrives via messages.upsert. Handle it
+  // here as a delete, so antidelete works even when the library's
+  // messages.update event does not fire for the revoke (seen in groups).
+  if (content.protocolMessage) {
+    const proto = content.protocolMessage;
+    const isRevoke = proto?.type === 0 || proto?.type === 'REVOKE';
+    if (isRevoke && proto?.key?.id) {
+      console.log('[ANTIDELETE] Revoke seen via upsert, id:', proto.key.id, 'chat:', message.key.remoteJid);
+      await sendDeleted(sock, {
+        key: { ...message.key, id: proto.key.id },
+        update: { message: null, messageStubType: 1, key: message.key },
+      });
+      removeEntry(proto.key.id);
+    }
+    return;
+  }
+  if (content.senderKeyDistributionMessage) return;
   const keys = Object.keys(content);
   if (keys.length === 1 && keys[0] === 'messageContextInfo') return;
 
@@ -244,6 +261,9 @@ async function sendDeleted(sock, update) {
   if (!id) return;
   const item = cache.get(id);
   if (!item || item.fromMe) return;
+  // Remove first so a second event for the same revoke (upsert + update)
+  // cannot send the recovered message twice.
+  removeEntry(id);
 
   const inbox = ownInbox(sock);
   if (!inbox) return;
