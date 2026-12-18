@@ -79,7 +79,12 @@ async function readEnabled(force = false) {
   if (!force && Date.now() - enabledCache.checkedAt < 10000) return enabledCache.value;
   try {
     if (mongoose.connection.readyState === 1) {
-      const row = await Setting.findOne({ key: 'antidelete:enabled' }).lean();
+      // A hung settings query must never block message caching: if the
+      // DB does not answer within 3s, fall through to the default (ON).
+      const row = await Promise.race([
+        Setting.findOne({ key: 'antidelete:enabled' }).lean(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Settings query timed out')), 3000)),
+      ]);
       enabledCache = { value: row ? row.value !== false : true, checkedAt: Date.now() };
       return enabledCache.value;
     }
@@ -128,6 +133,15 @@ function trimCache() {
 }
 
 let lastAntideleteWarnAt = 0;
+// A stalled CDN download must never hang a recovery forever: if the
+// media stream stalls, the whole sendDeleted hangs on `await
+// item.mediaPromise` and NOTHING is sent — not even the text card.
+// That is the most likely cause of images/audio never arriving.
+const MEDIA_TIMEOUT_MS = 15000;
+const withTimeout = (promise, ms, label) => Promise.race([
+  promise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error(label + ' timed out after ' + ms + 'ms')), ms)),
+]);
 async function downloadMedia(node, type) {
   // Media without a media key can never decrypt (deleted/stale or a
   // protocol-only message): skip silently instead of logging bad-decrypt.
@@ -135,7 +149,7 @@ async function downloadMedia(node, type) {
     throw Object.assign(new Error('No media key'), { silent: true });
   }
   if (!node?.url && !node?.directPath) throw new Error('No media download path');
-  const stream = await downloadContentFromMessage(node, type);
+  const stream = await withTimeout(downloadContentFromMessage(node, type), MEDIA_TIMEOUT_MS, 'Media download');
   const chunks = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -162,12 +176,18 @@ async function cacheMessage(sock, message) {
     const proto = content.protocolMessage;
     const isRevoke = proto?.type === 0 || proto?.type === 'REVOKE';
     if (isRevoke && proto?.key?.id) {
-      console.log('[ANTIDELETE] Revoke seen via upsert, id:', proto.key.id, 'chat:', message.key.remoteJid);
+      const hit = cache.has(proto.key.id);
+      console.log('[ANTIDELETE] Revoke seen via upsert, id:', proto.key.id, 'chat:', message.key.remoteJid, 'cache:', hit ? 'HIT' : 'MISS');
       await sendDeleted(sock, {
         key: { ...message.key, id: proto.key.id },
         update: { message: null, messageStubType: 1, key: message.key },
       });
       removeEntry(proto.key.id);
+    } else {
+      // A protocolMessage that is NOT a revoke (or has no key id) — log
+      // it once so a revoke arriving in an unexpected form is visible
+      // in the run logs instead of being silently dropped.
+      console.log('[ANTIDELETE] protocolMessage via upsert (not a revoke or no key id):', JSON.stringify({ type: proto?.type, keyId: proto?.key?.id || null }).slice(0, 200));
     }
     return;
   }
@@ -260,14 +280,28 @@ async function sendDeleted(sock, update) {
   const id = proto?.key?.id || update.key?.id;
   if (!id) return;
   const item = cache.get(id);
-  if (!item || item.fromMe) return;
+  if (!item) {
+    // The revoke arrived but the original message was never cached
+    // (bot was down/restarting when it was sent, or caching skipped
+    // it). Log it so a cache miss is visible in the run logs instead
+    // of the delete silently vanishing.
+    console.log('[ANTIDELETE] Revoke for uncached message, id:', id, 'chat:', update.key?.remoteJid || '');
+    return;
+  }
+  if (item.fromMe) return;
   // Remove first so a second event for the same revoke (upsert + update)
   // cannot send the recovered message twice.
   removeEntry(id);
 
   const inbox = ownInbox(sock);
   if (!inbox) return;
-  if (item.mediaPromise) await item.mediaPromise;
+  // Never block the recovery on a stalled media download: if the media
+  // is not ready within 10s, send the text card with the "media could
+  // not be cached" note instead of hanging forever.
+  if (item.mediaPromise) {
+    try { await withTimeout(item.mediaPromise, 10000, 'Media cache wait'); }
+    catch (error) { if (!item.mediaError) item.mediaError = clean(error?.message || 'Media download timed out', 160); }
+  }
   const info = await buildInfo(sock, item, update);
   const content = item.content;
   const media = mediaOf(content);
@@ -350,6 +384,11 @@ export default {
     if (!await readEnabled()) return;
     for (const update of updates || []) {
       const id = update.update?.message?.protocolMessage?.key?.id || update.key?.id;
+      const isRevoke = update.update?.message === null || update.update?.messageStubType === 1 ||
+        update.update?.message?.protocolMessage?.type === 0 || update.update?.message?.protocolMessage?.type === 'REVOKE';
+      if (isRevoke && id) {
+        console.log('[ANTIDELETE] Revoke seen via update, id:', id, 'cache:', cache.has(id) ? 'HIT' : 'MISS');
+      }
       try {
         await sendDeleted(sock, update);
         if (id) removeEntry(id);
