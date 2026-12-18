@@ -1845,6 +1845,12 @@ let starting = false;
 let reconnectAttempts = 0;
 let connectedAt = 0;
 let socketGeneration = 0;
+// True once the process is shutting down (SIGTERM/SIGINT from the
+// supervisor or the runner): no reconnect may be scheduled after this
+// point, or a worker killed by a cancelled workflow run would reconnect
+// and fight the replacement run over the same WhatsApp session (401
+// stream conflict).
+let shuttingDown = false;
 const MAX_PAIR_CODES = 6;
 
 async function start() {
@@ -2218,7 +2224,7 @@ async function start() {
                 }
             }
             starting = false;
-            if (!reconnectTimer) {
+            if (!reconnectTimer && !shuttingDown) {
                 reconnectAttempts++;
                 const delay = getReconnectDelay(reconnectAttempts, 10000, 180000);
                 console.log(`${SESSION_LABEL} 🔁 Reconnect scheduled in ${Math.ceil(delay / 1000)}s (attempt ${reconnectAttempts})`);
@@ -2235,6 +2241,31 @@ async function start() {
 // visibly instead of the bot silently running dead.
 process.on('uncaughtException', (e) => { console.log('Uncaught exception:', e?.message ?? e); process.exit(1); });
 process.on('unhandledRejection', (e) => { console.log('Unhandled rejection:', e?.message ?? e); process.exit(1); });
+
+// Graceful shutdown (SIGTERM/SIGINT from the supervisor or the runner):
+// cancel any pending reconnect, close the WhatsApp socket cleanly so
+// WhatsApp sees this device go away, then exit. Without this, a worker
+// killed by a cancelled workflow run could leave a stale socket or a
+// pending reconnect behind and fight the replacement run over the same
+// session (401 stream conflict / auto-logout).
+async function gracefulShutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`${SESSION_LABEL} 🛑 Received ${signal}; closing WhatsApp socket and exiting...`);
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    const sock = ACTIVE_SOCKET;
+    if (sock) {
+        try {
+            await Promise.race([
+                sock.end(),
+                new Promise(r => setTimeout(r, 3000)),
+            ]);
+        } catch {}
+    }
+    process.exit(0);
+}
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
 
 console.log(`🚀 ${config.botName} v${config.version}`);
 

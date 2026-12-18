@@ -259,6 +259,17 @@ function shutdown(signal) {
     clearInterval(workerWatchdog);
     console.log(`🛑 Multi-session manager received ${signal}; stopping all workers...`);
     for (const child of children.values()) child.kill(signal);
+    // A worker that ignores SIGTERM (or is stuck in a native call) must
+    // not linger: a lingering worker keeps its WhatsApp socket alive and
+    // fights the replacement run over the same session (401 stream
+    // conflict / auto-logout). Force-kill anything still alive after 3s.
+    setTimeout(() => {
+        for (const child of children.values()) {
+            try { child.kill('SIGKILL'); } catch {}
+        }
+        process.exit(0);
+    }, 3000).unref();
+    // Fallback exit if the SIGKILL timer itself is somehow delayed.
     setTimeout(() => process.exit(0), 8000).unref();
 }
 

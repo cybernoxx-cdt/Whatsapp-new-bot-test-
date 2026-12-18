@@ -133,12 +133,19 @@ function trimCache() {
 }
 
 let lastAntideleteWarnAt = 0;
-// The non-revoke protocolMessage diagnostic below fires on EVERY
-// peer-data sync message (type 17, companion-mode housekeeping) and
-// spammed the run log — rate-limit it to one line per minute. The
-// revoke HIT/MISS logs above are NOT rate-limited: a missed delete
-// must always be visible.
-let lastNonRevokeLogAt = 0;
+// Revoke IDs already handled via messages.upsert. The same revoke also
+// arrives via messages.update — without this set, the update path would
+// log a second "Revoke seen via update ... MISS" + "Revoke for uncached
+// message" for a delete that was already recovered (the upsert path
+// removes the cache entry right after recovery, so the update path
+// always sees a MISS). A revoke is logged at most once: via upsert when
+// it arrives there, via update only when upsert never saw it.
+const handledRevokes = new Set();
+function markRevokeHandled(id) {
+    if (!id) return;
+    handledRevokes.add(id);
+    if (handledRevokes.size > 1000) handledRevokes.delete(handledRevokes.values().next().value);
+}
 // A stalled CDN download must never hang a recovery forever: if the
 // media stream stalls, the whole sendDeleted hangs on `await
 // item.mediaPromise` and NOTHING is sent — not even the text card.
@@ -184,22 +191,18 @@ async function cacheMessage(sock, message) {
     if (isRevoke && proto?.key?.id) {
       const hit = cache.has(proto.key.id);
       console.log('[ANTIDELETE] Revoke seen via upsert, id:', proto.key.id, 'chat:', message.key.remoteJid, 'cache:', hit ? 'HIT' : 'MISS');
+      markRevokeHandled(proto.key.id);
       await sendDeleted(sock, {
         key: { ...message.key, id: proto.key.id },
         update: { message: null, messageStubType: 1, key: message.key },
       });
       removeEntry(proto.key.id);
-    } else {
-      // A protocolMessage that is NOT a revoke (or has no key id) — log
-      // it at most once a minute so a revoke arriving in an unexpected
-      // form is still visible in the run logs without spamming them.
-      // (Type 17 is peer-data sync housekeeping, not a delete.)
-      const now = Date.now();
-      if (now - lastNonRevokeLogAt > 60000) {
-        lastNonRevokeLogAt = now;
-        console.log('[ANTIDELETE] protocolMessage via upsert (not a revoke or no key id):', JSON.stringify({ type: proto?.type, keyId: proto?.key?.id || null }).slice(0, 200));
-      }
     }
+    // A protocolMessage that is NOT a revoke (peer-data sync type 17,
+    // message-edit type 14, history/app-state sync, ...) is normal
+    // WhatsApp housekeeping — ignore it silently. It used to be logged
+    // and flooded the run log with hundreds of lines; the revoke
+    // HIT/MISS logs above are the only antidelete diagnostics now.
     return;
   }
   if (content.senderKeyDistributionMessage) return;
@@ -397,8 +400,12 @@ export default {
       const id = update.update?.message?.protocolMessage?.key?.id || update.key?.id;
       const isRevoke = update.update?.message === null || update.update?.messageStubType === 1 ||
         update.update?.message?.protocolMessage?.type === 0 || update.update?.message?.protocolMessage?.type === 'REVOKE';
+      // Already handled via messages.upsert (which also logs it) — skip
+      // silently so one delete is never logged or recovered twice.
+      if (isRevoke && id && handledRevokes.has(id)) continue;
       if (isRevoke && id) {
         console.log('[ANTIDELETE] Revoke seen via update, id:', id, 'cache:', cache.has(id) ? 'HIT' : 'MISS');
+        markRevokeHandled(id);
       }
       try {
         await sendDeleted(sock, update);
