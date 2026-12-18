@@ -20,6 +20,7 @@ import { MAX_PCM_CACHE_ENTRIES, MAX_FILE_CACHE_ENTRIES, MSG_CACHE_MAX, PRE_DECOD
 import { validateMediaFile } from './security.js';
 import { getLatestCallMedia } from './lib/media-store.js';
 import { sendMenuMedia } from './lib/menu-media.js';
+import { getMenuVoiceAudio } from './plugins/menu.js';
 import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/media-convert.js';
 import { getReconnectDelay } from './lib/reconnect-policy.js';
 import { createVoipAdapter } from './lib/elaina-voip.js';
@@ -1776,6 +1777,22 @@ async function executeCommand(sock, m) {
 
     if (isMenu) {
         await sendMenuMedia(sock, jid, m, MENU_TEXT());
+        // Smart random voice note — same shuffle-bag deck as .menu
+        // (plugins/menu.js). Brief pause first: card + voice note
+        // back-to-back can trip WhatsApp throttling.
+        await new Promise(r => setTimeout(r, 800));
+        try {
+            const audio = await getMenuVoiceAudio();
+            if (audio) {
+                await sock.sendMessage(jid, {
+                    audio,
+                    mimetype: 'audio/ogg; codecs=opus',
+                    ptt: true
+                }, { quoted: m });
+            }
+        } catch (error) {
+            console.error('[MENU VOICE] Optional voice note unavailable:', error?.message || error);
+        }
         return;
     }
 
@@ -2098,15 +2115,16 @@ async function start() {
             } catch (e) {
                 console.log('AntiVV hook apply failed:', e?.message || e);
             }
-            // Voice pool warm-up (lib/random-voice-notes.js): prefetch
-            // the 8 picked voice notes in the background so .menu /
-            // .alive send instantly from cache. Fire-and-forget — a
-            // failure here must never break the connect flow.
+            // Voice pool warm-up: prefetch the 8 picked voice notes in
+            // the background so .menu / .alive send instantly from cache.
+            // The logic lives INSIDE plugins/menu.js + plugins/alive.js
+            // (no separate file). Fire-and-forget — a failure here must
+            // never break the connect flow.
             try {
-                const voiceMod = await import(pathToFileURL(path.join(path.dirname(PLUGINS_DIR), 'lib', 'random-voice-notes.js')).href);
-                if (typeof voiceMod.warmVoiceCache === 'function') {
-                    void voiceMod.warmVoiceCache();
-                }
+                const menuMod = await import(pathToFileURL(path.join(PLUGINS_DIR, 'menu.js')).href);
+                if (typeof menuMod.warmVoiceCache === 'function') void menuMod.warmVoiceCache();
+                const aliveMod = await import(pathToFileURL(path.join(PLUGINS_DIR, 'alive.js')).href);
+                if (typeof aliveMod.warmVoiceCache === 'function') void aliveMod.warmVoiceCache();
             } catch (e) {
                 console.log('Voice pool warm-up failed:', e?.message || e);
             }
