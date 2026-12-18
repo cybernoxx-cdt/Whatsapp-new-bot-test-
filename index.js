@@ -23,6 +23,7 @@ import { sendMenuMedia } from './lib/menu-media.js';
 import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/media-convert.js';
 import { getReconnectDelay } from './lib/reconnect-policy.js';
 import { createVoipAdapter } from './lib/elaina-voip.js';
+import { isExtraOwner, loadExtraOwners } from './lib/owners.js';
 
 // ---- Safe, concise logging: never print Signal ratchet/session objects ----
 const _rawLog = console.log.bind(console);
@@ -576,6 +577,9 @@ async function refreshBotMode() {
     const now = Date.now();
     if (now - LAST_MODE_REFRESH < 60000) return;
     LAST_MODE_REFRESH = now;
+    // Same 60s cadence: an owner added on another session must reach
+    // this session without a restart.
+    await loadExtraOwners();
     if (!dbOn()) return;
     try {
         const st = await Setting.findOne({ key: BOT_MODE_KEY });
@@ -1603,8 +1607,13 @@ async function executeCommand(sock, m) {
     // his owner number, so this single check is sufficient. The reason is
     // logged with every command so a non-owner must never show owner=true.
     const ownerMatch = senders.find(number => OWNERS.includes(number));
-    const ownerReason = ownerMatch ? 'ownerNumber' : 'none';
+    // Extra owners (added with .addowner, stored in MongoDB) can use
+    // owner-only commands, but are NOT the main owner: isMainOwner stays
+    // false for them, so they can never add/del owners.
+    const extraMatch = !ownerMatch && senders.find(n => isExtraOwner(n));
+    const ownerReason = ownerMatch ? 'ownerNumber' : extraMatch ? 'extraOwner' : 'none';
     const isOwner = ownerReason !== 'none';
+    const isMainOwner = !!ownerMatch;
 
     if (trimmed.startsWith(prefix)) {
         const maskNum = (n) => { const s = String(n || ''); return s.length > 4 ? s.slice(0, 2) + '…' + s.slice(-2) : s; };
@@ -1633,7 +1642,7 @@ async function executeCommand(sock, m) {
             try {
                 const handled = await activePlugin.onMessage({
                     sock, m, jid, config, prefix, reply, text: trimmed,
-                    args: [], isOwner,
+                    args: [], isOwner, isMainOwner,
                     getCachedMessage, getCachedStatus,
                     state: { plugins: PLUGIN_LIST, pluginCount: PLUGIN_LIST.length }
                 });
@@ -1741,7 +1750,7 @@ async function executeCommand(sock, m) {
 
     if (plugin) {
         const ctx = {
-            sock, m, jid, config, prefix, isOwner, getCachedMessage, getCachedStatus,
+            sock, m, jid, config, prefix, isOwner, isMainOwner, getCachedMessage, getCachedStatus,
             args: rawArgs,
             command: name,
             text: rawArgs.join(' '),
@@ -2260,6 +2269,7 @@ if (!haveSession) {
 }
 
 await loadSettings();
+await loadExtraOwners(true);
 await loadPlugins();
 startServer();
 start().catch((e) => { console.error('❌ Fatal startup error:', e?.message || e); process.exit(1); });
