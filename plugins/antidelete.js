@@ -133,6 +133,12 @@ function trimCache() {
 }
 
 let lastAntideleteWarnAt = 0;
+// The non-revoke protocolMessage diagnostic below fires on EVERY
+// peer-data sync message (type 17, companion-mode housekeeping) and
+// spammed the run log — rate-limit it to one line per minute. The
+// revoke HIT/MISS logs above are NOT rate-limited: a missed delete
+// must always be visible.
+let lastNonRevokeLogAt = 0;
 // A stalled CDN download must never hang a recovery forever: if the
 // media stream stalls, the whole sendDeleted hangs on `await
 // item.mediaPromise` and NOTHING is sent — not even the text card.
@@ -185,9 +191,14 @@ async function cacheMessage(sock, message) {
       removeEntry(proto.key.id);
     } else {
       // A protocolMessage that is NOT a revoke (or has no key id) — log
-      // it once so a revoke arriving in an unexpected form is visible
-      // in the run logs instead of being silently dropped.
-      console.log('[ANTIDELETE] protocolMessage via upsert (not a revoke or no key id):', JSON.stringify({ type: proto?.type, keyId: proto?.key?.id || null }).slice(0, 200));
+      // it at most once a minute so a revoke arriving in an unexpected
+      // form is still visible in the run logs without spamming them.
+      // (Type 17 is peer-data sync housekeeping, not a delete.)
+      const now = Date.now();
+      if (now - lastNonRevokeLogAt > 60000) {
+        lastNonRevokeLogAt = now;
+        console.log('[ANTIDELETE] protocolMessage via upsert (not a revoke or no key id):', JSON.stringify({ type: proto?.type, keyId: proto?.key?.id || null }).slice(0, 200));
+      }
     }
     return;
   }

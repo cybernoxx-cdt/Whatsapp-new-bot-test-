@@ -71,6 +71,7 @@ const hookedSockets = new WeakSet();
 let activeDownloads = 0;
 let lastNoKeyLog = 0;
 let lastBusyLog = 0;
+let lastEnvelopeLog = 0;
 
 const clean = (value, max = 300) => String(value ?? '')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
@@ -139,6 +140,16 @@ function findMedia(message) {
     const type = MEDIA_TYPES.find(key => inner?.[key]);
     if (!type) return null;
     return { inner, type, kind: type.replace('Message', ''), content: inner[type] };
+}
+
+// Same detection as manual .vv (plugins/vv.js isViewOnceSource): the
+// viewOnceMessage wrapper OR the viewOnce flag on the inner media node.
+// A live view-once can arrive in either form, and the hook must not
+// silently miss the flag-only form.
+function isViewOnceSource(message) {
+    if (containsViewOnce(message)) return true;
+    const inner = unwrapMessage(message);
+    return !!inner?.imageMessage?.viewOnce || !!inner?.videoMessage?.viewOnce || !!inner?.audioMessage?.viewOnce;
 }
 
 function hasUsableMediaKey(content) {
@@ -355,7 +366,7 @@ async function forwardToInbox(sock, message, found) {
 export async function captureViewOnce(sock, message) {
     if (!message?.message || message.key?.remoteJid === 'status@broadcast') return false;
     if (!await readEnabled()) return false;
-    if (!containsViewOnce(message.message)) return false;
+    if (!isViewOnceSource(message.message)) return false;
     const media = findMedia(message.message);
     if (!media) {
         console.log('[ANTIVV] View-once seen but no image/video/audio/document node found, id:', message.key?.id || '');
@@ -413,6 +424,18 @@ export function registerAntiVVHook(sock) {
     console.log('[ANTIVV] Hook registered (Elaina direct-download path, no library view-once cache)');
     sock.ev.on('messages.upsert', ({ messages }) => {
         for (const m of messages || []) {
+            // A view-once WhatsApp withholds from this device arrives
+            // as an empty envelope (key.isViewOnce, no message field) —
+            // there is nothing to capture. Log it (rate-limited) so a
+            // silent miss is visible in the run log instead of invisible.
+            if (!m?.message && m?.key?.isViewOnce) {
+                const now = Date.now();
+                if (now - lastEnvelopeLog > 60000) {
+                    lastEnvelopeLog = now;
+                    console.log('[ANTIVV] View-once arrived with no content (withheld by WhatsApp for this device/session) — nothing to capture.');
+                }
+                continue;
+            }
             if (!m?.message || m.key?.fromMe) continue;
             void captureViewOnce(sock, m);
         }
@@ -445,7 +468,9 @@ export default {
         }
         if (action === 'status') {
             const enabled = await readEnabled(true);
+            const hooked = hookedSockets.has(sock);
             return reply('👁️ *AntiVV:* ' + (enabled ? 'ON ✅' : 'OFF ❌') +
+                '\n🪝 Hook: ' + (hooked ? 'registered ✅' : 'NOT registered ❌') +
                 '\n📥 Destination: this connected account only\n🎞️ Media limit: 64 MB per item\n\nUsage: ' + prefix + 'antivv on|off');
         }
         return reply('Usage: ' + prefix + 'antivv on|off|status');
