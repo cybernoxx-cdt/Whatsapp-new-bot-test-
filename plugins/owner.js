@@ -120,9 +120,12 @@ function ownerManagePlugin(name, action, desc) {
         hidden: true,
 
         async run(ctx) {
-            // Silent for everyone except the main owner — extra owners
-            // and non-owners get no reply at all (no privilege escalation).
-            if (!ctx.isMainOwner) return;
+            // Any owner can manage owners — an added number has the
+            // same powers as the main owner number. Non-owners get no
+            // reply at all (the dispatcher also gates ownerOnly
+            // commands). The main owner number itself can never be
+            // removed (see the isMainOwnerNumber check below).
+            if (!ctx.isOwner) return;
             const num = targetNumber(ctx);
             if (!num) {
                 return ctx.reply(errBox('NO NUMBER', [`Usage: ${ctx.prefix}${name} <number> (or mention / reply).`], ctx.config));
@@ -154,6 +157,6 @@ function ownerManagePlugin(name, action, desc) {
 
 export default [
     ownerPlugin,
-    ownerManagePlugin('addowner', 'add', 'Add an owner number (main owner only)'),
-    ownerManagePlugin('delowner', 'del', 'Remove an owner number (main owner only)'),
+    ownerManagePlugin('addowner', 'add', 'Add an owner number (full owner powers)'),
+    ownerManagePlugin('delowner', 'del', 'Remove an owner number (full owner powers)'),
 ];

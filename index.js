@@ -1607,9 +1607,11 @@ async function executeCommand(sock, m) {
     // his owner number, so this single check is sufficient. The reason is
     // logged with every command so a non-owner must never show owner=true.
     const ownerMatch = senders.find(number => OWNERS.includes(number));
-    // Extra owners (added with .addowner, stored in MongoDB) can use
-    // owner-only commands, but are NOT the main owner: isMainOwner stays
-    // false for them, so they can never add/del owners.
+    // Extra owners (added with .addowner, stored in MongoDB) have the
+    // same powers as the main owner number: they can use every
+    // owner-only command, including .addowner/.delowner. The only
+    // protection is the main owner number itself, which .delowner
+    // always refuses to remove.
     const extraMatch = !ownerMatch && senders.find(n => isExtraOwner(n));
     const ownerReason = ownerMatch ? 'ownerNumber' : extraMatch ? 'extraOwner' : 'none';
     const isOwner = ownerReason !== 'none';
