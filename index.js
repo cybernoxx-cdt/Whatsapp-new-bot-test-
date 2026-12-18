@@ -24,6 +24,7 @@ import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/medi
 import { getReconnectDelay } from './lib/reconnect-policy.js';
 import { createVoipAdapter } from './lib/elaina-voip.js';
 import { isExtraOwner, loadExtraOwners } from './lib/owners.js';
+import { shouldSendConnectNotice } from './lib/bconnect.js';
 
 // ---- Safe, concise logging: never print Signal ratchet/session objects ----
 const _rawLog = console.log.bind(console);
@@ -2095,6 +2096,20 @@ async function start() {
             // Send the connection card to this connected WhatsApp account's own inbox.
             // Never route this notification to configured owner numbers.
             // Keep the process-level guard so reconnects do not send duplicate cards.
+            // .bconnect (main owner): per-session connect-notice switch.
+            // OFF skips this card; the guard is set so reconnects do not
+            // retry. A read error fails OPEN (card sent, today's behaviour).
+            if (!connectNoticeSent) {
+                const ownNum = String(sock.user?.id || sock.user?.jid || '').split(':')[0].replace(/[^0-9]/g, '');
+                if (ownNum) {
+                    let noticeOn = true;
+                    try { noticeOn = await shouldSendConnectNotice(ownNum); } catch { noticeOn = true; }
+                    if (!noticeOn) {
+                        console.log(`[BCONNECT] Connect notice OFF for ${ownNum}, skipped`);
+                        connectNoticeSent = true;
+                    }
+                }
+            }
             if (!connectNoticeSent) {
                 const rawSelfJid = sock.user?.id || sock.user?.jid || '';
                 const selfJid = String(rawSelfJid).replace(/:[0-9]+(?=@)/, '');
