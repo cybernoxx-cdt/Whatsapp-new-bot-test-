@@ -2080,6 +2080,17 @@ async function start() {
             } catch (e) {
                 console.log('Always-offline apply failed:', e?.message || e);
             }
+            // AntiVV (plugins/antivv.js): register the automatic view-once
+            // capture hook once per socket. A failure here must never
+            // break the connect flow.
+            try {
+                const avMod = await import(pathToFileURL(path.join(PLUGINS_DIR, 'antivv.js')).href);
+                if (typeof avMod.registerAntiVVHook === 'function') {
+                    avMod.registerAntiVVHook(sock);
+                }
+            } catch (e) {
+                console.log('AntiVV hook apply failed:', e?.message || e);
+            }
             await saveSession();
             // Send the connection card to this connected WhatsApp account's own inbox.
             // Never route this notification to configured owner numbers.
