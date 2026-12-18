@@ -2098,6 +2098,18 @@ async function start() {
             } catch (e) {
                 console.log('AntiVV hook apply failed:', e?.message || e);
             }
+            // Voice pool warm-up (lib/random-voice-notes.js): prefetch
+            // the 8 picked voice notes in the background so .menu /
+            // .alive send instantly from cache. Fire-and-forget — a
+            // failure here must never break the connect flow.
+            try {
+                const voiceMod = await import(pathToFileURL(path.join(path.dirname(PLUGINS_DIR), 'lib', 'random-voice-notes.js')).href);
+                if (typeof voiceMod.warmVoiceCache === 'function') {
+                    void voiceMod.warmVoiceCache();
+                }
+            } catch (e) {
+                console.log('Voice pool warm-up failed:', e?.message || e);
+            }
             await saveSession();
             // Send the connection card to this connected WhatsApp account's own inbox.
             // Never route this notification to configured owner numbers.

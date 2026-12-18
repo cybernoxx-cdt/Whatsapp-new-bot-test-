@@ -139,14 +139,14 @@ export default {
             }, { quoted: m });
         }
 
-        // RANDOM voice note: each .alive picks one song at random from
-        // the alive pool — the existing alive voice (0aj49q, kept in
-        // the rotation) plus the 16 new voice songs from SHAVIYA-FILE-S.
-        // A picked song is downloaded once and cached per URL, so
-        // repeat picks are instant. Its failure must not cancel the
-        // Alive card (already sent). Brief pause first — card + voice
-        // note back-to-back can trip WhatsApp throttling and delay
-        // delivery of one of them.
+        // RANDOM voice note: each .alive picks one voice at random from
+        // the pool — the 8 voices he picked (menu voice, alive voice,
+        // Suzume, SLAY!, King Von, Moonlight, Hope, True Love). A picked
+        // voice is downloaded once and cached per URL (and prefetched
+        // at startup), so repeat picks are instant. Its failure must
+        // not cancel the Alive card (already sent). Brief pause first
+        // — card + voice note back-to-back can trip WhatsApp throttling
+        // and delay delivery of one of them.
         await new Promise(r => setTimeout(r, 800));
         let voice = null;
         try {
