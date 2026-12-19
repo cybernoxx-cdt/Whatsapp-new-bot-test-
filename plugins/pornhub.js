@@ -316,12 +316,20 @@ function safePhPage(value) {
 // bytes to the carousel bypasses the probe entirely — Buffer cards pass
 // through unverified. Best-effort per thumbnail; a failure just drops
 // that card, never the search.
+//
+// LIVE LESSON (Dec 19 ~23:58): some cards rendered broken on the phone —
+// "This image isn't available because something is wrong with the image
+// file." The old Accept header asked for avif/webp FIRST, so the CDN
+// served WebP thumbnails and WhatsApp's carousel renderer cannot decode
+// WebP. Only JPEG/PNG bytes are ever handed to the carousel now: the
+// Accept header asks JPEG/PNG only, AND the bytes are checked by magic
+// (FF D8 = JPEG, 89 50 4E 47 = PNG) before they are used.
 async function fetchThumbBuffer(url) {
   if (!url) return null;
   try {
     const response = await fetch(url, {
       headers: {
-        accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        accept: 'image/jpeg,image/png,image/*;q=0.8',
         'user-agent': BROWSER_UA,
         referer: PH_REFERER
       },
@@ -339,7 +347,12 @@ async function fetchThumbBuffer(url) {
       if (total > 2 * 1024 * 1024) return null;
       chunks.push(part);
     }
-    return total ? Buffer.concat(chunks, total) : null;
+    if (!total) return null;
+    const buffer = Buffer.concat(chunks, total);
+    const isJpeg = buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xd8;
+    const isPng = buffer.length >= 8 && buffer[0] === 0x89 && buffer.toString('ascii', 1, 4) === 'PNG';
+    if (!isJpeg && !isPng) return null; // WebP/AVIF/video — WhatsApp carousel cannot render it
+    return buffer;
   } catch { return null; }
 }
 
@@ -528,14 +541,22 @@ async function ensureFfmpeg() {
         const extractDir = join(dir, 'extract');
         await rm(extractDir, { recursive: true, force: true });
         await mkdir(extractDir, { recursive: true });
-        const tar = await runCapture('tar', ['-xJf', archive, '-C', extractDir], 120000);
-        if (!tar.ok) continue;
+        // --no-same-owner: the BtbN tarball is owned by uid 1001; without
+        // this, tar exits 2 ("Cannot change ownership") on root runners
+        // even though the files extract fine — and the old code treated
+        // that exit code as a failed setup, killing the static path.
+        // The binary's presence (not tar's exit code) is the real test.
+        const tar = await runCapture('tar', ['--no-same-owner', '-xJf', archive, '-C', extractDir], 120000);
         const found = await findFfmpegBinary(extractDir);
-        if (!found) continue;
+        if (!found) {
+          console.warn('[PH FFMPEG] Static build (' + source.kind + '): no ffmpeg binary after extract (tar ok: ' + tar.ok + ').');
+          continue;
+        }
         await chmod(found, 0o755);
         const check = await runCapture(found, ['-version'], 10000);
         if (!check.ok) continue;
         ffmpegPath = found;
+        console.log('[PH FFMPEG] using static build: ' + found + ' (' + source.kind + ')');
         return ffmpegPath;
       } catch (error) {
         console.warn('[PH FFMPEG] Static build failed (' + source.kind + '):', clean(error?.message || error, 140));
@@ -602,6 +623,30 @@ async function remuxHls(hlsUrl, outPath, { durationSec = 0, onProgress = null } 
     // statfs unsupported — continue without the guard.
   }
   const headers = 'User-Agent: ' + BROWSER_UA + '\r\nReferer: ' + PH_REFERER + '\r\n';
+  // Pre-flight: fetch the first kilobyte of the playlist from Node
+  // with the same headers ffmpeg will use. If the CDN blocks this
+  // server's IP (datacenter IPs are often flagged), fail here with a
+  // clear message instead of a cryptic ffmpeg error — and prove
+  // whether the stream is reachable before the remux starts.
+  try {
+    const probe = await fetch(hlsUrl, {
+      method: 'GET',
+      headers: {
+        'user-agent': BROWSER_UA,
+        referer: PH_REFERER,
+        range: 'bytes=0-1023'
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(20000)
+    });
+    if (!probe.ok && probe.status !== 206) {
+      throw new Error('The video host refused the stream (HTTP ' + probe.status + '). Try another quality.');
+    }
+    await probe.arrayBuffer().catch(() => {});
+  } catch (error) {
+    if (error?.message?.includes('refused the stream')) throw error;
+    throw new Error('The video host could not be reached from the bot server. Try another quality.');
+  }
   const args = [
     '-hide_banner', '-loglevel', 'info',
     '-headers', headers,
@@ -653,7 +698,10 @@ async function remuxHls(hlsUrl, outPath, { durationSec = 0, onProgress = null } 
         return finish(error);
       }
       if (code !== 0) {
-        const tail = clean(stderr.split('\n').filter(l => /error|invalid|failed|403|404|unable/i.test(l)).slice(-2).join(' '), 200);
+        // Last 2 non-empty stderr lines, any content — the old filter
+        // only kept lines matching /error|403|.../ and the live failure
+        // showed an empty tail, so the real ffmpeg error was invisible.
+        const tail = clean(stderr.split('\n').map(l => l.trim()).filter(Boolean).slice(-2).join(' '), 200);
         return finish(new Error('The video stream could not be converted.' + (tail ? ' ' + tail : '') + ' Try another quality.'));
       }
       try {
@@ -701,27 +749,13 @@ async function deliver(c, session, option, optionIndex) {
   for (const attempt of attempts) {
     const safeName = (clean(session.title, 90).replace(/[\\/:*?"<>|]/g, '_') || 'pornhub-video');
     const outPath = join(tmpdir(), 'ph-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.mp4');
-    let progressMsg = null;
-    let lastEdit = 0;
-    let lastPct = -1;
-    const editProgress = async (text) => {
-      const now = Date.now();
-      if (!progressMsg || now - lastEdit < 5000) return;
-      lastEdit = now;
-      try { await c.sock.sendMessage(c.jid, { text, edit: progressMsg.key }); } catch {}
-    };
+    // No "Downloading..." message (his word Dec 19 ~23:58) — the tap
+    // already got a ⏳ react in onMessage, and the send gets a ✅.
+    // Progress is tracked silently; nothing is posted while converting.
     try {
       const url = await freshDownloadUrl(session, attempt.option, attempt.index);
-      progressMsg = await c.sock.sendMessage(c.jid, {
-        text: '⬇️ *Downloading…*\n\n🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* `' + attempt.option.label + '`\n\n_Converting the stream, please wait…_'
-      }, { quoted: c.m });
       await remuxHls(url, outPath, {
-        durationSec: attempt.option.durationSec || session.durationSec || 0,
-        onProgress: (pct) => {
-          if (pct === lastPct) return;
-          lastPct = pct;
-          editProgress('⬇️ *Downloading…* `' + pct + '%`\n\n🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* `' + attempt.option.label + '`');
-        }
+        durationSec: attempt.option.durationSec || session.durationSec || 0
       });
       const info = await stat(outPath);
       const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* `' + attempt.option.label +
