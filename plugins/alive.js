@@ -9,23 +9,26 @@
 // never cancels the card).
 import { formatUptime } from '../lib/plugin-utils.js';
 import { ALIVE_IMAGE_BASE64 } from '../lib/alive-image-data.js';
+import { VOICE_POOL_DATA } from '../lib/voice-pool-data.js';
 
 // ── Smart random voice notes — INLINE in this plugin (no separate file) ──
-// The 8 voices he picked (Dec 18). Shuffle-bag deck: the 8 are shuffled
-// and dealt one by one; the deck reshuffles ONLY when empty — so the same
-// voice NEVER repeats until every other voice has played. A failed
-// download tries the NEXT card in the deck instead of collapsing to one
-// fallback voice, and a 404 URL is marked dead for the process (the 3 XXX
-// songs 404 until he uploads them to SHAVIYA-FILE-S/Zero-md-new-voices).
+// The 8 voices he picked (Dec 18), BUNDLED in lib/voice-pool-data.js so
+// they play from memory — no download, so the runner's flaky network can
+// never collapse the pool to one voice. Shuffle-bag deck: the 8 are
+// shuffled and dealt one by one; the deck reshuffles ONLY when empty — so
+// the same voice NEVER repeats until every other voice has played. A failed
+// download (fallback only, for a voice missing from the bundle) tries the
+// NEXT card instead of collapsing to one fallback voice, and a 404 URL is
+// marked dead for the process.
 export const VOICE_POOL = [
     { name: 'Menu voice', url: 'https://file.dnuz.top/qzro53.opus' },
     { name: 'Alive voice', url: 'https://file.dnuz.top/0aj49q.opus' },
     { name: 'Suzume', url: 'https://raw.githubusercontent.com/cybernoxx-cdt/SHAVIYA-FILE-S/main/zero-md-voice-songs/zero-md-suzume-intro-song-final.opus' },
     { name: 'SLAY!', url: 'https://raw.githubusercontent.com/cybernoxx-cdt/SHAVIYA-FILE-S/main/zero-md-voice-songs/zero-md-phonk-10-10.opus' },
     { name: 'King Von', url: 'https://raw.githubusercontent.com/cybernoxx-cdt/SHAVIYA-FILE-S/main/zero-md-voice-songs/zero-md-top10-v2-11-kingvon.opus' },
-    { name: 'Moonlight', url: 'https://raw.githubusercontent.com/cybernoxx-cdt/SHAVIYA-FILE-S/main/Zero-md-new-voices/zero-md-xxxtentacion-5-02.opus' },
-    { name: 'Hope', url: 'https://raw.githubusercontent.com/cybernoxx-cdt/SHAVIYA-FILE-S/main/Zero-md-new-voices/zero-md-xxxtentacion-5-05.opus' },
-    { name: 'True Love', url: 'https://raw.githubusercontent.com/cybernoxx-cdt/SHAVIYA-FILE-S/main/Zero-md-new-voices/zero-md-xxxtentacion-5-06.opus' },
+    { name: 'Moonlight', url: 'https://raw.githubusercontent.com/cybernoxx-cdt/SHAVIYA-FILE-S/main/zero-md-new-voices/06-moonlight-xxxtentacion.opus' },
+    { name: 'Hope', url: 'https://raw.githubusercontent.com/cybernoxx-cdt/SHAVIYA-FILE-S/main/zero-md-new-voices/07-hope-xxxtentacion.opus' },
+    { name: 'True Love', url: 'https://raw.githubusercontent.com/cybernoxx-cdt/SHAVIYA-FILE-S/main/zero-md-new-voices/08-true-love-xxxtentacion.opus' },
 ];
 const MAX_AUDIO_BYTES = 24 * 1024 * 1024;
 const voiceCache = new Map();
@@ -62,6 +65,17 @@ const voiceDeck = createVoiceDeck(VOICE_POOL);
 export async function downloadVoiceNote(url, attempts = 2) {
     const cached = voiceCache.get(url);
     if (cached) return cached;
+    // Bundled first: the 8 voices ship in the repo (lib/voice-pool-data.js),
+    // so the pool plays from memory with zero network. The URL download
+    // below is only a fallback for a voice missing from the bundle.
+    const bundled = VOICE_POOL_DATA[url];
+    if (bundled) {
+        const data = Buffer.from(bundled, 'base64');
+        if (data.length && data.toString('ascii', 0, 4) === 'OggS') {
+            voiceCache.set(url, data);
+            return data;
+        }
+    }
     let lastError;
     for (let attempt = 0; attempt < attempts; attempt++) {
         try {
