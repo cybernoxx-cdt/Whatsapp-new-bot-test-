@@ -1,9 +1,29 @@
 // Zero MD — Pornhub search + carousel results + quality buttons.
-// API response parser follows the user's supplied SASA DEV JSON contract.
-// Requires SASA_DEV_API_KEY in the runtime environment.
+// API: Tenuka (my-d-k-x-apis-web.netlify.app), NO key required.
+//   Search:   GET /api/search/pornhub?query=<q>
+//             -> { status, total, result: [{ title, url, duration, views, thumbnail }] }
+//   Download: GET /api/download/pornhubv2?id=<viewkey>
+//             -> { status, result: { video_id, title, duration: "911s",
+//                  is_hd, is_vr, downloads: [{ quality, format: "hls", url }] } }
+// The download links are HLS master.m3u8 playlists, NOT direct MP4s —
+// WhatsApp cannot play an .m3u8, so delivery remuxes the stream to MP4
+// with ffmpeg (stream copy, no re-encode) and sends the file from disk.
+// The GitHub Actions runner does NOT ship ffmpeg, so the plugin uses a
+// system ffmpeg when present and otherwise downloads a static build
+// (BtbN, johnvansickle fallback) into os.tmpdir() once per runner.
+// The CDN requires a browser User-Agent AND a Pornhub Referer — bare
+// requests 403, which is why the carousel thumbnails never verified
+// before: thumbnails are now downloaded as Buffers (with those headers)
+// and handed to the carousel directly, bypassing the referer-less probe.
 import { MB } from '@rexxhayanasi/elaina-baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCarousel, carouselCard, verifyImageUrl } from '../lib/carousel.js';
+import { spawn } from 'node:child_process';
+import { createWriteStream } from 'node:fs';
+import { chmod, mkdir, readdir, rm, stat, statfs } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 
 // Quick-reply buttons cap — matches the proven .mode buttons (4 quick
 // replies render). More options than this fall back to the native list.
@@ -14,10 +34,13 @@ const MAX_QUICK_REPLY_BUTTONS = 4;
 // Footers are left empty — the brand was showing twice (body + footer).
 const BRAND_LINE = '> *🍌 𝗪𝗮𝗹𝗮 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱𝗲𝗿 💦*';
 
-const API_BASE = 'https://sasa-dev-api.xyz';
-const API_KEY = process.env.SASA_DEV_API_KEY || '';
+const API_BASE = (process.env.PH_API_BASE || 'https://my-d-k-x-apis-web.netlify.app').replace(/\/+$/, '');
 const TTL = 15 * 60 * 1000;
-const MAX_MEDIA_BYTES = 180 * 1024 * 1024;
+// WhatsApp document cap (2 GiB). Read dynamically so tests can lower it.
+const maxBytes = () => {
+  const v = Number(process.env.PH_MAX_BYTES || 0);
+  return Number.isFinite(v) && v > 0 ? v : 2147483648;
+};
 const sessions = new Map();
 let sequence = 0;
 
@@ -27,8 +50,22 @@ let sequence = 0;
 const inFlightDownloads = new Set(); // `${flowId}:fmt:${n}` currently downloading
 
 // Download endpoint, re-called at delivery time for a FRESH link — the
-// stored CDN link may have expired between the quality card and the tap.
-const DOWNLOAD_ENDPOINT = '/api/media/ph/download';
+// stored CDN link may have expired between the quality card and the tap
+// (signed links, ~2h validity).
+const SEARCH_ENDPOINT = '/api/search/pornhub';
+const DOWNLOAD_ENDPOINT = '/api/download/pornhubv2';
+
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const PH_REFERER = 'https://www.pornhub.com/';
+
+// Static ffmpeg builds (linux64). Tried in order when no system ffmpeg
+// is found. ~80 MB each, downloaded once per runner into os.tmpdir().
+const FFMPEG_SOURCES = [
+  { url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz', kind: 'btbn' },
+  { url: 'https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz', kind: 'johnvansickle' }
+];
+let ffmpegPath = null; // cached resolved ffmpeg binary for this process
+let ffmpegPromise = null; // in-flight setup, so parallel deliveries share one download
 
 const clean = (v, max = 180) => String(v ?? '')
   .replace(/<[^>]*>/g, ' ')
@@ -50,12 +87,57 @@ const safeHttps = value => {
   } catch { return ''; }
 };
 
+// http(s) both allowed — the HLS stream and thumbnails are fetched with
+// explicit browser headers (and, for the stream, by ffmpeg); the URL
+// comes from the trusted API, and upgrading a loopback http URL to https
+// would break it (no TLS on the test server). Page URLs stay https-only.
+const safeHttp = value => {
+  try {
+    const u = new URL(String(value || ''));
+    return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password ? u.toString() : '';
+  } catch { return ''; }
+};
+
+const formatBytes = n => {
+  if (!n || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let v = n, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? Math.round(v) : v.toFixed(1)) + ' ' + units[i];
+};
+
+// "911s" -> 911, "15:11" -> 911, 911 -> 911, garbage -> 0.
+function parseDurationSec(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.round(value);
+  const s = String(value || '').trim();
+  const secs = s.match(/^(\d+(?:\.\d+)?)s?$/);
+  if (secs) return Math.round(Number(secs[1]));
+  const parts = s.split(':').map(Number);
+  if (parts.length >= 2 && parts.every(n => Number.isFinite(n))) {
+    return parts.reduce((acc, n) => acc * 60 + n, 0);
+  }
+  return 0;
+}
+
+function viewkeyFromUrl(value) {
+  try {
+    const v = new URL(String(value || '')).searchParams.get('viewkey');
+    return v && /^[A-Za-z0-9]+$/.test(v) ? v : '';
+  } catch { return ''; }
+}
+
 function save(map, key, value) {
   // Keep the current menu's id on stage transitions — minting a new id on
   // every save was the second-tap bug (menu rows carry the old id).
   // A new id is generated only when no id is passed (new search).
+  // Prompt tracking is carried across saves too (Tamil lesson: dropping
+  // it orphans every quoted reply).
+  const prev = map.get(key);
   const id = Number.isInteger(value?.id) ? value.id : ++sequence;
-  map.set(key, { ...value, id, at: Date.now() });
+  const merged = { ...value, id, at: Date.now() };
+  if (prev?.promptStages && !merged.promptStages) merged.promptStages = prev.promptStages;
+  if (prev?.promptId && !merged.promptId) merged.promptId = prev.promptId;
+  map.set(key, merged);
   if (map.size > 400) {
     for (const [k, v] of map) if (Date.now() - v.at > TTL) map.delete(k);
     while (map.size > 400) map.delete(map.keys().next().value);
@@ -76,12 +158,10 @@ async function react(c, emoji) {
 }
 
 async function api(endpoint, params) {
-  if (!API_KEY) throw new Error('The SASA_DEV_API_KEY runtime secret is not configured.');
-  const url = new URL(endpoint, API_BASE);
-  url.searchParams.set('apikey', API_KEY);
+  const url = new URL(API_BASE.replace(/\/+$/, '') + endpoint);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
   const response = await fetch(url, {
-    headers: { accept: 'application/json', 'user-agent': 'GOD-VOIP-MD/1.0' },
+    headers: { accept: 'application/json', 'user-agent': BROWSER_UA },
     signal: AbortSignal.timeout(45000),
     redirect: 'follow'
   });
@@ -114,7 +194,21 @@ function nativeRows(session, rows, title, buttonText = 'Choose Option') {
   }];
 }
 
-async function sendNative(c, text, session, rows, title, buttonText) {
+// Every message the plugin sends is tracked with its stage, so a
+// number reply quoting ANY of them routes to that message's stage —
+// not just the latest prompt. (Wal Katha lesson: after picking one
+// result, picking a second from the same menu got no response because
+// the reply quoted the carousel, not the latest prompt.)
+function trackPromptId(c, messageId, stage) {
+  if (!messageId) return;
+  const s = get(sessions, keyOf(c));
+  if (!s) return;
+  if (!s.promptStages) s.promptStages = new Map();
+  if (s.promptStages.size > 20) s.promptStages.delete(s.promptStages.keys().next().value);
+  s.promptStages.set(messageId, stage);
+}
+
+async function sendNative(c, text, session, rows, title, buttonText, stage) {
   const payload = {
     text,
     footer: '', // brand appears once only, in the body
@@ -124,6 +218,7 @@ async function sendNative(c, text, session, rows, title, buttonText) {
   const current = get(sessions, keyOf(c));
   if (current?.id === session.id && sent?.key?.id) {
     sessions.set(keyOf(c), { ...current, promptId: sent.key.id, at: Date.now() });
+    trackPromptId(c, sent.key.id, stage || session.mode);
   }
   return sent;
 }
@@ -144,11 +239,14 @@ function getContextInfo(message) {
   return {};
 }
 
-// Thumbnail may arrive under any of these fields — the SASA DEV search
-// API is not consistent about the name. First valid https URL wins.
+// Thumbnail may arrive under any of these fields — the search API is
+// not consistent about the name. First valid URL wins. http is allowed
+// here (the thumbnail is fetched with browser headers, and the test
+// server is plain http on loopback); the URL-fallback cards still
+// require https (see validThumb).
 function pickThumb(item) {
-  for (const field of ['thumb', 'thumbnail', 'image', 'poster', 'cover', 'img']) {
-    const url = safeHttps(item?.[field]);
+  for (const field of ['thumbnail', 'thumb', 'image', 'poster', 'cover', 'img']) {
+    const url = safeHttp(item?.[field]);
     if (url) return url;
   }
   return '';
@@ -156,32 +254,46 @@ function pickThumb(item) {
 
 function parseSearch(body) {
   const list = Array.isArray(body?.result) ? body.result : [];
-  return list.slice(0, 10).map((item, i) => ({
-    title: clean(item?.title, 150) || 'Pornhub result ' + (i + 1),
-    url: safeHttps(item?.url),
-    thumb: pickThumb(item),
-    meta: clean(item?.meta, 100)
-  }));
+  return list.slice(0, 10).map((item, i) => {
+    const url = safeHttps(item?.url);
+    const duration = clean(item?.duration, 20);
+    const views = clean(item?.views, 20);
+    const meta = [duration, views ? views + ' views' : ''].filter(Boolean).join(' • ');
+    return {
+      title: clean(item?.title, 150) || 'Pornhub result ' + (i + 1),
+      url,
+      viewkey: viewkeyFromUrl(url),
+      thumb: pickThumb(item),
+      thumbBuf: null, // filled by fetchThumbBuffer after the search
+      duration,
+      views,
+      meta: clean(meta, 100) || 'Select this result'
+    };
+  });
 }
 
 function parseDownloads(body) {
   const result = body?.result;
-  if (!result || typeof result !== 'object' || Array.isArray(result)) return [];
-  const mp4 = Array.isArray(result.mp4) ? result.mp4 : [];
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return { options: [], title: '', durationSec: 0 };
+  const list = Array.isArray(result.downloads) ? result.downloads : [];
+  const durationSec = parseDurationSec(result.duration);
   const options = [];
-  // API returns multiple mp4 CDN links — treat each as a distinct quality slot.
-  // Label by index (Q1, Q2…) since the API does not expose explicit height/bitrate.
-  mp4.forEach((link, i) => {
-    const url = safeHttps(link);
-    if (!url) return;
+  for (const entry of list) {
+    const url = safeHttp(entry?.url);
+    if (!url) continue;
+    const quality = clean(entry?.quality, 10);
+    if (!/^\d{3,4}$/.test(quality)) continue;
     options.push({
-      quality: 'q' + (i + 1),
+      quality,
+      label: quality + 'p',
+      format: clean(entry?.format, 10) || 'hls',
       url,
-      source: 'direct',
-      label: 'MP4 Quality ' + (i + 1)
+      durationSec
     });
-  });
-  return options.slice(0, 6); // keep menu short
+  }
+  // Highest quality first.
+  options.sort((a, b) => Number(b.quality) - Number(a.quality));
+  return { options: options.slice(0, 6), title: clean(result.title, 150), durationSec };
 }
 
 function safePhPage(value) {
@@ -195,41 +307,40 @@ function safePhPage(value) {
   } catch { return ''; }
 }
 
-async function downloadMedia(url) {
-  const safe = safeHttps(url);
-  if (!safe) throw new Error('The download URL is not a valid HTTPS link.');
-  const response = await fetch(safe, {
-    headers: {
-      accept: 'video/mp4, application/octet-stream, */*',
-      'user-agent': 'GOD-VOIP-MD/1.0',
-      referer: 'https://www.pornhub.com/'
-    },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(180000)
-  });
-  if (!response.ok) throw new Error('Media server HTTP ' + response.status);
-  const finalUrl = new URL(response.url || safe);
-  if (finalUrl.protocol !== 'https:') throw new Error('Unsafe media redirect rejected.');
-  const type = (response.headers.get('content-type') || '').toLowerCase();
-  if (type.includes('text/html') || type.includes('application/json')) {
-    throw new Error('The media link expired or was blocked — the server returned a webpage instead of a video file. Try another quality.');
-  }
-  const declared = Number(response.headers.get('content-length') || 0);
-  if (declared > MAX_MEDIA_BYTES) throw new Error('The file exceeds the 180 MB limit. Use a lower quality or the direct link.');
-  if (!response.body) throw new Error('The media response body is empty.');
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of response.body) {
-    const part = Buffer.from(chunk);
-    total += part.length;
-    if (total > MAX_MEDIA_BYTES) throw new Error('The file exceeds the 180 MB limit. Use a lower quality or the direct link.');
-    chunks.push(part);
-  }
-  if (!total) throw new Error('The downloaded media file is empty.');
-  const buffer = Buffer.concat(chunks, total);
-  const isMp4 = buffer.length >= 8 && buffer.toString('ascii', 4, 8) === 'ftyp';
-  if (!isMp4 && !type.includes('video/')) throw new Error('The server did not return valid video media — the download link may have expired. Try another quality.');
-  return { buffer, size: total };
+// --- thumbnails ----------------------------------------------------------
+// The CDN 403s bare requests and referer-less browser requests alike —
+// a Chrome UA + Pornhub Referer is required. The carousel's own probe
+// sends no Referer, so URL cards fail verification and the carousel
+// falls back to the native list with no thumbnails at all. Downloading
+// each thumbnail as a Buffer (with the right headers) and handing the
+// bytes to the carousel bypasses the probe entirely — Buffer cards pass
+// through unverified. Best-effort per thumbnail; a failure just drops
+// that card, never the search.
+async function fetchThumbBuffer(url) {
+  if (!url) return null;
+  try {
+    const response = await fetch(url, {
+      headers: {
+        accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        'user-agent': BROWSER_UA,
+        referer: PH_REFERER
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok || !response.body) return null;
+    const type = (response.headers.get('content-type') || '').toLowerCase();
+    if (!type.startsWith('image/')) return null;
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of response.body) {
+      const part = Buffer.from(chunk);
+      total += part.length;
+      if (total > 2 * 1024 * 1024) return null;
+      chunks.push(part);
+    }
+    return total ? Buffer.concat(chunks, total) : null;
+  } catch { return null; }
 }
 
 // --- carousel search -----------------------------------------------------
@@ -249,11 +360,13 @@ function validThumb(value) {
 function buildSearchCards(results, flowId) {
   const cards = [];
   for (let i = 0; i < results.length; i++) {
-    const thumb = results[i].thumb;
-    if (!thumb || !validThumb(thumb)) continue;
+    // Buffer first (verified bytes, no probe); URL fallback is probed
+    // by the carousel and dropped if it cannot be verified.
+    const image = results[i].thumbBuf || (results[i].thumb && validThumb(results[i].thumb) ? { url: results[i].thumb } : null);
+    if (!image) continue;
     const meta = results[i].meta && results[i].meta !== 'Select this result' ? results[i].meta : '';
     cards.push(carouselCard({
-      image: { url: thumb },
+      image,
       caption: '🎬 ' + clean(results[i].title, 70) + (meta ? '\n' + clean(meta, 60) : ''),
       buttonText: '▶ Select',
       buttonId: 'ph:' + flowId + ':result:' + (i + 1)
@@ -274,7 +387,8 @@ async function fetchOgImage(pageUrl) {
       headers: {
         accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
         'accept-language': 'en-US,en;q=0.9',
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+        'user-agent': BROWSER_UA,
+        referer: PH_REFERER
       },
       signal: AbortSignal.timeout(8000),
       redirect: 'follow'
@@ -320,7 +434,7 @@ async function sendSearchList(c, session, query, results) {
     title: (i + 1) + '. ' + item.title,
     description: item.title
   }));
-  return sendNative(c, formatSearch(query, results), session, rows, 'SEARCH RESULTS', 'Select Video');
+  return sendNative(c, formatSearch(query, results), session, rows, 'SEARCH RESULTS', 'Select Video', 'results');
 }
 
 // --- quality card (thumbnail + caption + quality buttons) ----------------
@@ -343,8 +457,8 @@ async function sendQualityCard(c, session, title, options) {
     // is only a last resort.
     const buildButton = (withImage) => {
       const btn = new MB.Button(c.sock).setBody(caption).setFooter('');
-      if (withImage && session.thumb) {
-        try { btn.setImage(session.thumb); }
+      if (withImage && (session.thumbBuf || session.thumb)) {
+        try { btn.setImage(session.thumbBuf || session.thumb); }
         catch { /* bad thumbnail — send the buttons without an image */ }
       }
       for (const row of rows) {
@@ -356,6 +470,7 @@ async function sendQualityCard(c, session, title, options) {
       const current = get(sessions, keyOf(c));
       if (current?.id === session.id && sent?.key?.id) {
         sessions.set(keyOf(c), { ...current, promptId: sent.key.id, at: Date.now() });
+        trackPromptId(c, sent.key.id, 'formats');
       }
     };
     try {
@@ -373,7 +488,189 @@ async function sendQualityCard(c, session, title, options) {
       console.warn('[PH BUTTONS] Quality buttons failed; falling back to native list:', clean(error?.message || error, 140));
     }
   }
-  return sendNative(c, caption, session, rows, 'QUALITY', 'Choose Quality');
+  return sendNative(c, caption, session, rows, 'QUALITY', 'Choose Quality', 'formats');
+}
+
+// --- ffmpeg (HLS -> MP4 remux) -------------------------------------------
+function runCapture(cmd, args, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (result) => { if (!done) { done = true; resolve(result); } };
+    let child;
+    try { child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch { return finish({ ok: false, code: -1 }); }
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} finish({ ok: false, code: -1 }); }, timeoutMs);
+    child.on('error', () => { clearTimeout(timer); finish({ ok: false, code: -1 }); });
+    child.on('close', (code) => { clearTimeout(timer); finish({ ok: code === 0, code }); });
+  });
+}
+
+// System ffmpeg first; otherwise download a static build once per runner.
+// Never throws — returns the ffmpeg path, or '' when setup failed.
+async function ensureFfmpeg() {
+  if (ffmpegPath) return ffmpegPath;
+  if (ffmpegPromise) return ffmpegPromise;
+  ffmpegPromise = (async () => {
+    const sys = await runCapture('ffmpeg', ['-version'], 10000);
+    if (sys.ok) { ffmpegPath = 'ffmpeg'; return ffmpegPath; }
+    const dir = join(tmpdir(), 'zero-md-ffmpeg');
+    try { await mkdir(dir, { recursive: true }); } catch {}
+    for (const source of FFMPEG_SOURCES) {
+      try {
+        const archive = join(dir, 'ffmpeg.tar.xz');
+        const response = await fetch(source.url, {
+          headers: { 'user-agent': BROWSER_UA },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(180000)
+        });
+        if (!response.ok || !response.body) continue;
+        await pipeline(response.body, createWriteStream(archive));
+        const extractDir = join(dir, 'extract');
+        await rm(extractDir, { recursive: true, force: true });
+        await mkdir(extractDir, { recursive: true });
+        const tar = await runCapture('tar', ['-xJf', archive, '-C', extractDir], 120000);
+        if (!tar.ok) continue;
+        const found = await findFfmpegBinary(extractDir);
+        if (!found) continue;
+        await chmod(found, 0o755);
+        const check = await runCapture(found, ['-version'], 10000);
+        if (!check.ok) continue;
+        ffmpegPath = found;
+        return ffmpegPath;
+      } catch (error) {
+        console.warn('[PH FFMPEG] Static build failed (' + source.kind + '):', clean(error?.message || error, 140));
+      }
+    }
+    return '';
+  })();
+  return ffmpegPromise;
+}
+
+async function findFfmpegBinary(root) {
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries = [];
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile() && entry.name === 'ffmpeg') return full;
+    }
+  }
+  return '';
+}
+
+// Over the 2 GB WhatsApp document cap — do NOT fake a send. A nice
+// LIMIT OVERLOAD message with the stream link + the page URL, so the
+// user can still watch the video themselves.
+function limitOverloadText(fileName, sizeBytes, streamUrl, pageUrl) {
+  const lines = [
+    '╭━━━〔 ⚠️ *LIMIT OVERLOAD* 〕━━━╮',
+    '',
+    '📄 *File:* `' + clean(fileName, 90) + '`',
+    '📦 *Size:* `' + formatBytes(sizeBytes) + '`',
+    '📏 *Limit:* `2 GB`',
+    '',
+    '_This file is too big to send on WhatsApp._',
+    '_Watch it directly from the links below:_',
+    '',
+    '🔗 ' + streamUrl,
+    pageUrl ? '🎬 ' + pageUrl : '',
+    '',
+    BRAND_LINE
+  ];
+  return lines.filter(l => l !== '').join('\n');
+}
+
+// Remux an HLS stream to MP4 (stream copy, no re-encode) on disk.
+// onProgress(percent) is called throttled by the caller. Throws on
+// failure; throws an error with .code === 'LIMIT_OVER' when the output
+// crosses the WhatsApp cap mid-remux (kill-switch).
+async function remuxHls(hlsUrl, outPath, { durationSec = 0, onProgress = null } = {}) {
+  const ffmpeg = await ensureFfmpeg();
+  if (!ffmpeg) throw new Error('The video converter (ffmpeg) could not be set up on the server. Try again later.');
+  // Disk guard: the remuxed file can approach the 2 GB cap, so the
+  // temp dir needs the cap plus headroom before starting.
+  try {
+    const { bavail, bsize } = await statfs(tmpdir());
+    if (bavail * bsize < maxBytes() + 256 * 1024 * 1024) {
+      throw new Error('Not enough free disk space on the server to download this video.');
+    }
+  } catch (error) {
+    if (error?.message?.includes('disk space')) throw error;
+    // statfs unsupported — continue without the guard.
+  }
+  const headers = 'User-Agent: ' + BROWSER_UA + '\r\nReferer: ' + PH_REFERER + '\r\n';
+  const args = [
+    '-hide_banner', '-loglevel', 'info',
+    '-headers', headers,
+    '-i', hlsUrl,
+    '-map', '0:v:0', '-map', '0:a:0?',
+    '-c', 'copy', '-movflags', '+faststart',
+    '-y', outPath
+  ];
+  return new Promise((resolve, reject) => {
+    let child;
+    try { child = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (error) { return reject(new Error('Could not start the video converter: ' + clean(error?.message || error, 140))); }
+    let stderr = '';
+    let limitHit = false;
+    let finished = false;
+    const finish = (error) => { if (finished) return; finished = true; clearInterval(watchdog); clearTimeout(timer); error ? reject(error) : resolve(); };
+    // Kill-switch: poll the output file; crossing the cap mid-remux
+    // stops the conversion instead of filling the disk.
+    const watchdog = setInterval(async () => {
+      try {
+        const info = await stat(outPath);
+        if (info.size > maxBytes()) {
+          limitHit = true;
+          try { child.kill('SIGKILL'); } catch {}
+        }
+      } catch { /* file not created yet */ }
+    }, 2000);
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      finish(new Error('The video took too long to convert (15 min limit). Try a lower quality.'));
+    }, 15 * 60 * 1000);
+    child.stderr.on('data', (chunk) => {
+      const text = chunk.toString('utf8');
+      stderr = (stderr + text).slice(-4000);
+      if (onProgress && durationSec > 0) {
+        const matches = [...text.matchAll(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g)];
+        if (matches.length) {
+          const last = matches[matches.length - 1];
+          const seconds = Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3]);
+          onProgress(Math.min(99, Math.floor(seconds / durationSec * 100)));
+        }
+      }
+    });
+    child.on('error', (error) => finish(new Error('The video converter failed to start: ' + clean(error?.message || error, 140))));
+    child.on('close', async (code) => {
+      if (limitHit) {
+        const error = new Error('LIMIT_OVER');
+        error.code = 'LIMIT_OVER';
+        return finish(error);
+      }
+      if (code !== 0) {
+        const tail = clean(stderr.split('\n').filter(l => /error|invalid|failed|403|404|unable/i.test(l)).slice(-2).join(' '), 200);
+        return finish(new Error('The video stream could not be converted.' + (tail ? ' ' + tail : '') + ' Try another quality.'));
+      }
+      try {
+        const info = await stat(outPath);
+        if (!info.size) return finish(new Error('The converted video file is empty. Try another quality.'));
+        if (info.size > maxBytes()) {
+          const error = new Error('LIMIT_OVER');
+          error.code = 'LIMIT_OVER';
+          error.declared = info.size;
+          return finish(error);
+        }
+        finish(null);
+      } catch (error) {
+        finish(new Error('Could not read the converted video file: ' + clean(error?.message || error, 140)));
+      }
+    });
+  });
 }
 
 // Fresh download URL at delivery time: the stored CDN link may have
@@ -382,10 +679,10 @@ async function sendQualityCard(c, session, title, options) {
 // link; fall back to the stored link when the fresh call fails.
 // Never throws.
 async function freshDownloadUrl(session, option, optionIndex) {
-  if (!session.sourceUrl) return option.url;
+  if (!session.viewkey) return option.url;
   try {
-    const body = await api(DOWNLOAD_ENDPOINT, { url: session.sourceUrl });
-    const fresh = parseDownloads(body);
+    const body = await api(DOWNLOAD_ENDPOINT, { id: session.viewkey });
+    const { options: fresh } = parseDownloads(body);
     const match = fresh.find(o => o.label === option.label) || fresh[optionIndex];
     if (match?.url) return match.url;
   } catch (error) {
@@ -402,14 +699,35 @@ async function deliver(c, session, option, optionIndex) {
   if (next) attempts.push({ option: next, index: optionIndex + 1 });
   let lastError = null;
   for (const attempt of attempts) {
+    const safeName = (clean(session.title, 90).replace(/[\\/:*?"<>|]/g, '_') || 'pornhub-video');
+    const outPath = join(tmpdir(), 'ph-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.mp4');
+    let progressMsg = null;
+    let lastEdit = 0;
+    let lastPct = -1;
+    const editProgress = async (text) => {
+      const now = Date.now();
+      if (!progressMsg || now - lastEdit < 5000) return;
+      lastEdit = now;
+      try { await c.sock.sendMessage(c.jid, { text, edit: progressMsg.key }); } catch {}
+    };
     try {
       const url = await freshDownloadUrl(session, attempt.option, attempt.index);
-      const file = await downloadMedia(url);
-      const safeName = clean(session.title, 90).replace(/[\\/:*?"<>|]/g, '_') || 'pornhub-video';
+      progressMsg = await c.sock.sendMessage(c.jid, {
+        text: '⬇️ *Downloading…*\n\n🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* `' + attempt.option.label + '`\n\n_Converting the stream, please wait…_'
+      }, { quoted: c.m });
+      await remuxHls(url, outPath, {
+        durationSec: attempt.option.durationSec || session.durationSec || 0,
+        onProgress: (pct) => {
+          if (pct === lastPct) return;
+          lastPct = pct;
+          editProgress('⬇️ *Downloading…* `' + pct + '%`\n\n🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* `' + attempt.option.label + '`');
+        }
+      });
+      const info = await stat(outPath);
       const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* `' + attempt.option.label +
-        '`\n💾 *Size:* `' + (file.size / 1048576).toFixed(1) + ' MB`\n' + BRAND_LINE;
+        '`\n💾 *Size:* `' + formatBytes(info.size) + '`\n' + BRAND_LINE;
       await c.sock.sendMessage(c.jid, {
-        video: file.buffer,
+        video: { url: outPath },
         mimetype: 'video/mp4',
         fileName: safeName + '.mp4',
         caption
@@ -418,7 +736,14 @@ async function deliver(c, session, option, optionIndex) {
       return;
     } catch (error) {
       lastError = error;
+      if (error?.code === 'LIMIT_OVER' || error?.message === 'LIMIT_OVER') {
+        const size = Number(error?.declared) || 0;
+        await say(c, limitOverloadText(safeName + '.mp4', size, attempt.option.url, session.sourceUrl || ''));
+        return;
+      }
       console.warn('[PH DELIVER] Quality failed:', clean(error?.message || error, 140));
+    } finally {
+      try { await rm(outPath, { force: true }); } catch {}
     }
   }
   throw lastError || new Error('The download failed.');
@@ -441,11 +766,17 @@ export default {
 
     try {
       await react(c, '🔎');
-      const body = await api('/api/media/ph/search', { q: query });
+      const body = await api(SEARCH_ENDPOINT, { query });
       const results = parseSearch(body);
       if (!results.length) return say(c, '😕 No results found.');
       save(sessions, key, { mode: 'results', results, query });
       const session = get(sessions, key);
+      // Thumbnails as Buffers: the CDN 403s referer-less requests, so
+      // the carousel's own probe would reject every URL card. Download
+      // them here (parallel, best-effort) and hand the bytes over.
+      await Promise.allSettled(results.map(async (r) => {
+        if (r.thumb) r.thumbBuf = await fetchThumbBuffer(r.thumb);
+      }));
       // Carousel attempt: one card per result with its thumbnail. If the
       // API thumbs alone cannot build >= 2 cards, fill the missing ones
       // via og:image on the video pages (best-effort, parallel). Fewer
@@ -463,6 +794,7 @@ export default {
           const current = get(sessions, key);
           if (current?.id === session.id && sent?.key?.id) {
             sessions.set(key, { ...current, promptId: sent.key.id, at: Date.now() });
+            trackPromptId(c, sent.key.id, 'results');
           }
           return sent;
         }
@@ -481,11 +813,16 @@ export default {
     const value = String(c.text || '').trim();
     const context = getContextInfo(c.m?.message);
 
-    // Button taps carry their own routing id (ph:<id>:result:/fmt:) — do
-    // not reject a tap on an older menu for quoting that older menu. Only
-    // plain-text replies (URL / number) are pinned to the latest prompt.
-    if (!/^ph:\d+:/.test(value) && context.stanzaId && session.promptId && context.stanzaId !== session.promptId) {
-      return false;
+    // A number reply quoting a plugin-sent message routes to that
+    // message's stage (results / formats) — not just the latest prompt.
+    // Button taps carry their own routing id and are never pinned.
+    // Non-number text (e.g. a page URL in await_url mode) is never
+    // pinned either — its ask message is not a tracked prompt.
+    const quoted = context.stanzaId || null;
+    let replyStage = session.mode;
+    if (/^\d{1,2}$/.test(value) && quoted && session.promptStages) {
+      if (!session.promptStages.has(quoted)) return false;
+      replyStage = session.promptStages.get(quoted);
     }
 
     if (session.mode === 'await_url') {
@@ -497,21 +834,30 @@ export default {
         }
         return false;
       }
+      const viewkey = viewkeyFromUrl(page);
+      if (!viewkey) {
+        await say(c, '❌ That Pornhub URL has no video id.');
+        return true;
+      }
       session.sourceUrl = page;
+      session.viewkey = viewkey;
       session.mode = 'resolving';
       session.at = Date.now();
       try {
-        const body = await api('/api/media/ph/download', { url: page });
-        const options = parseDownloads(body);
+        const body = await api(DOWNLOAD_ENDPOINT, { id: viewkey });
+        const { options, title, durationSec } = parseDownloads(body);
         if (!options.length) {
-          return say(c, '❌ The API did not return any mp4 links.');
+          return say(c, '❌ The API did not return any download options.');
         }
         save(sessions, key, {
           id: session.id,
           mode: 'formats',
-          title: session.title,
+          title: title || session.title,
           thumb: session.thumb || '',
+          thumbBuf: session.thumbBuf || null,
           sourceUrl: page,
+          viewkey,
+          durationSec,
           options,
           results: session.results
         });
@@ -532,7 +878,7 @@ export default {
 
     const kind = match?.[2];
     const index = Number(match ? match[3] : value) - 1;
-    const mode = kind === 'result' ? 'results' : kind === 'fmt' ? 'formats' : session.mode;
+    const mode = kind === 'result' ? 'results' : kind === 'fmt' ? 'formats' : replyStage;
     // DOWNLOAD (quality tap) — multi-selection: runs WITHOUT holding the
     // session busy flag, so other taps on the same menu keep working while
     // this download runs. Only the SAME download action is deduped.
@@ -582,6 +928,7 @@ export default {
             mode: 'await_url',
             title: item.title,
             thumb: item.thumb || '',
+            thumbBuf: item.thumbBuf || null,
             query: session.query,
             results: session.results
           });
@@ -597,8 +944,13 @@ export default {
           await say(c, '❌ The search result has no valid Pornhub page URL.');
           return true;
         }
-        const body = await api('/api/media/ph/download', { url: page });
-        const options = parseDownloads(body);
+        const viewkey = item.viewkey || viewkeyFromUrl(page);
+        if (!viewkey) {
+          await say(c, '❌ The search result has no video id.');
+          return true;
+        }
+        const body = await api(DOWNLOAD_ENDPOINT, { id: viewkey });
+        const { options, title, durationSec } = parseDownloads(body);
         if (!options.length) {
           await say(c, '❌ The API did not return download options.');
           return true;
@@ -606,9 +958,12 @@ export default {
         save(sessions, key, {
           id: session.id,
           mode: 'formats',
-          title: item.title,
+          title: title || item.title,
           thumb: item.thumb,
+          thumbBuf: item.thumbBuf || null,
           sourceUrl: page,
+          viewkey,
+          durationSec,
           options,
           results: session.results
         });
