@@ -1,8 +1,16 @@
 // Zero MD — Wal Katha (Sinhala stories) reader.
 // API: supunofc.site Wal Katha endpoints (latest posts + full post text).
 // Requires SUPUN_API_KEY in the runtime environment (GitHub secret).
-// No search — the latest stories load automatically. Native list menu
-// (phones) + numbered text list (everywhere) + number replies.
+// No search — the latest stories load automatically. NO native menu:
+// no single list renders on iOS + Web + Android, so the list is a plain
+// numbered text list with number replies, and quick-reply buttons only
+// for paging (Next / Prev), which render everywhere.
+// Multi-pick: the same menu stays usable after every pick — a story
+// delivery never holds the session busy, the same pick is deduped
+// per-action (inFlight), and a number reply may quote ANY message this
+// plugin sent for the session (list, nav buttons, story messages), not
+// just the list. Quoting the nav buttons or a story chunk after pick 1
+// used to be silently rejected (pick 1 worked, pick 2 got no response).
 import { MB } from '@rexxhayanasi/elaina-baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 
@@ -11,6 +19,10 @@ const API_KEY = process.env.SUPUN_API_KEY || '';
 const TTL = 15 * 60 * 1000;
 const TEXT_CHUNK = 4000;
 const sessions = new Map();
+// One in-flight delivery per (session, story) — the SAME pick arriving
+// twice (WhatsApp retries a tap/reply) is answered once, while a
+// DIFFERENT pick from the same menu proceeds immediately.
+const inFlight = new Set();
 let sequence = 0;
 
 const clean = (v, max = 180) => String(v ?? '')
@@ -55,7 +67,10 @@ const BRAND_LINE = '> ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ';
 
 async function api(endpoint, params) {
   if (!API_KEY) throw new Error('The SUPUN_API_KEY runtime secret is not configured.');
-  const url = new URL(endpoint, API_BASE);
+  // Join, don't resolve: new URL('/post', base) drops the base's sub-path
+  // (…/wal-katha) and hits the site homepage (HTTP 200 HTML), which is
+  // not JSON — the exact failure seen live Dec 19.
+  const url = new URL(API_BASE.replace(/\/+$/, '') + endpoint);
   url.searchParams.set('apikey', API_KEY);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
@@ -80,77 +95,43 @@ async function api(endpoint, params) {
   return body;
 }
 
-// Multi-section native list (jilhub/pupil pattern): result rows chunked
-// into sections of 10 so ALL results on the page are reachable;
-// pagination rows live in their own PAGES section.
-function nativeRows(session, rows, navRows, buttonText = 'Choose Story') {
-  const sections = [];
-  for (let start = 0; start < rows.length; start += 10) {
-    const chunk = rows.slice(start, start + 10);
-    sections.push({
-      title: 'STORIES ' + (start + 1) + '-' + (start + chunk.length),
-      rows: chunk.map((row, i) => ({
-        // Row ids are self-describing so a tap on an older menu still resolves.
-        id: 'wk:' + session.id + ':' + (row.id || (start + i + 1)),
-        title: clean(row.title, 24),
-        description: clean(row.description || '', 72)
-      }))
-    });
-  }
-  if (navRows.length) {
-    sections.push({
-      title: 'PAGES',
-      rows: navRows.map(row => ({
-        id: 'wk:' + session.id + ':' + row.id,
-        title: clean(row.title, 24),
-        description: clean(row.description || '', 72)
-      }))
-    });
-  }
-  return [{ text: buttonText, sections }];
+// Record a message id this plugin sent for the session, so a later
+// number reply quoting it is recognised as ours. Keeps the last 20.
+function trackPromptId(c, id) {
+  if (!id) return;
+  const s = get(sessions, keyOf(c));
+  if (!s) return;
+  if (!s.promptIds) s.promptIds = new Set();
+  s.promptIds.add(String(id));
+  while (s.promptIds.size > 20) s.promptIds.delete(s.promptIds.values().next().value);
 }
 
-async function sendNative(c, text, session, rows, navRows, buttonText) {
-  const payload = {
-    text,
-    footer: '',
-    nativeFlow: nativeRows(session, rows, navRows, buttonText)
-  };
-  const sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m });
+// The list is a plain numbered text message — it renders on every
+// client, unlike a native list. The prompt id is recorded so number
+// replies can be pinned to the latest list.
+async function sendList(c, posts, page) {
+  const session = get(sessions, keyOf(c));
+  const sent = await c.sock.sendMessage(c.jid, { text: listText(posts, page) }, { quoted: c.m });
   const current = get(sessions, keyOf(c));
   if (current?.id === session.id && sent?.key?.id) {
     sessions.set(keyOf(c), { ...current, promptId: sent.key.id, at: Date.now() });
   }
+  trackPromptId(c, sent?.key?.id);
+  await sendNavButtons(c, current || session);
   return sent;
 }
 
-// Next/Prev live OUTSIDE the native menu too — separate quick-reply
-// buttons directly below it, so Web users who never see the list can
-// still page with one tap. Same ids as the PAGES rows, one handler.
+// Quick-reply buttons for paging only — they render on every client.
+// Same ids as the nav handler, one handler for taps and text.
 async function sendNavButtons(c, session) {
   const btn = new MB.Button(c.sock)
     .setBody('📖 *Wal Katha — Pages*\n\nTap to turn the page.\n\n' + BRAND_LINE)
     .setFooter('');
   if (session.page > 1) btn.addReply('← Prev Page', 'wk:' + session.id + ':prev');
   btn.addReply('Next Page →', 'wk:' + session.id + ':next');
-  return btn.send(c.jid, { quoted: c.m });
-}
-
-// Row title is short; the description carries the FULL title so the
-// title stays readable in the native list.
-function buildResultRows(posts) {
-  return posts.map((item, i) => ({
-    id: 'result:' + (i + 1),
-    title: (i + 1) + '. ' + item.title,
-    description: clean(item.title, 72)
-  }));
-}
-
-function buildNavRows(page) {
-  const rows = [];
-  if (page > 1) rows.push({ id: 'prev', title: '← Prev Page', description: 'Back to page ' + (page - 1) });
-  rows.push({ id: 'next', title: 'Next Page →', description: 'Go to page ' + (page + 1) });
-  return rows;
+  const sent = await btn.send(c.jid, { quoted: c.m });
+  trackPromptId(c, sent?.key?.id);
+  return sent;
 }
 
 function listText(posts, page) {
@@ -163,7 +144,7 @@ function listText(posts, page) {
   posts.forEach((item, i) => lines.push((i + 1) + '. `' + clean(item.title, 90) + '`'));
   lines.push(
     '',
-    'Tap a story in the list, or reply with its number.',
+    'Reply with the story number — pick as many as you like.',
     'Reply `next` for the next page' + (page > 1 ? ', `prev` to go back' : '') + '.',
     '',
     BRAND_LINE
@@ -244,8 +225,7 @@ async function showList(c, page) {
   }
   save(sessions, keyOf(c), { mode: 'list', posts, page });
   const session = get(sessions, keyOf(c));
-  await sendNative(c, listText(posts, page), session, buildResultRows(posts), buildNavRows(page), 'Choose Story');
-  await sendNavButtons(c, session);
+  await sendList(c, posts, page);
   return session;
 }
 
@@ -267,7 +247,8 @@ async function deliverStory(c, session, post) {
   let imageSent = false;
   if (info.image) {
     try {
-      await c.sock.sendMessage(c.jid, { image: { url: info.image }, caption }, { quoted: c.m });
+      const sentImage = await c.sock.sendMessage(c.jid, { image: { url: info.image }, caption }, { quoted: c.m });
+      trackPromptId(c, sentImage?.key?.id);
       imageSent = true;
     } catch (error) {
       console.error('[WALKATHA] Image:', error?.message || error);
@@ -278,7 +259,8 @@ async function deliverStory(c, session, post) {
   }
   for (let i = 0; i < chunks.length; i++) {
     const head = chunks.length > 1 ? '*— Part ' + (i + 1) + '/' + chunks.length + ' —*\n\n' : '';
-    await c.sock.sendMessage(c.jid, { text: head + chunks[i] }, { quoted: c.m });
+    const sentChunk = await c.sock.sendMessage(c.jid, { text: head + chunks[i] }, { quoted: c.m });
+    trackPromptId(c, sentChunk?.key?.id);
   }
   await react(c, '✅');
 }
@@ -286,7 +268,7 @@ async function deliverStory(c, session, post) {
 export default {
   name: 'walkatha',
   aliases: ['wal', 'wk'],
-  desc: 'Wal Katha — latest Sinhala stories, native menu + number replies',
+  desc: 'Wal Katha — latest Sinhala stories, numbered list + number replies',
   category: 'adult18',
   ownerOnly: false,
   hidden: false,
@@ -319,9 +301,13 @@ export default {
     const context = getContextInfo(c.m?.message);
 
     // Button taps carry their own routing id (wk:<id>:...) — do not
-    // reject a tap on an older menu. Only plain-text replies are pinned
-    // to the latest prompt.
-    if (!/^wk:\d+:/.test(value) && context.stanzaId && session.promptId && context.stanzaId !== session.promptId) {
+    // reject a tap on an older menu. Only plain-text replies are pinned,
+    // and they are pinned to ANY message this plugin sent for this
+    // session (list, nav buttons, story messages) — after pick 1 the
+    // user may quote the nav buttons or a story chunk for pick 2, and
+    // rejecting those quotes was the multi-pick silence.
+    const quotedId = context.stanzaId;
+    if (!/^wk:\d+:/.test(value) && quotedId && session.promptId && quotedId !== session.promptId && !(session.promptIds && session.promptIds.has(quotedId))) {
       return false;
     }
 
@@ -339,9 +325,7 @@ export default {
           return true;
         }
         save(sessions, key, { id: session.id, mode: 'list', posts, page: nextPage });
-        const current = get(sessions, key);
-        await sendNative(c, listText(posts, nextPage), current, buildResultRows(posts), buildNavRows(nextPage), 'Choose Story');
-        await sendNavButtons(c, current);
+        await sendList(c, posts, nextPage);
         return true;
       } catch (error) {
         console.error('[WALKATHA] Page:', error?.stack || error);
@@ -367,9 +351,7 @@ export default {
           return true;
         }
         save(sessions, key, { id: session.id, mode: 'list', posts, page: nextPage });
-        const current = get(sessions, key);
-        await sendNative(c, listText(posts, nextPage), current, buildResultRows(posts), buildNavRows(nextPage), 'Choose Story');
-        await sendNavButtons(c, current);
+        await sendList(c, posts, nextPage);
         return true;
       } catch (error) {
         console.error('[WALKATHA] Page:', error?.stack || error);
@@ -381,13 +363,11 @@ export default {
       }
     }
 
-    // Story selection: native row tap (wk:<id>:result:<n> / wk:<id>:<n>)
-    // or a plain number reply (1–10).
-    const match = value.match(/^wk:(\d+):(?:(result):)?(\d{1,2})$/);
-    if (!match && !/^\d{1,2}$/.test(value)) return false;
-    if (match && Number(match[1]) !== session.id) return false;
+    // Story selection: a plain number reply (1–10) only — no native
+    // menu rows exist anymore.
+    if (!/^\d{1,2}$/.test(value)) return false;
 
-    const index = Number(match ? match[3] : value) - 1;
+    const index = Number(value) - 1;
     const post = (session.posts || [])[index];
     if (!post) {
       await say(c, '❌ Invalid story selection.');
@@ -397,6 +377,12 @@ export default {
       await say(c, '❌ This story has no readable page URL.');
       return true;
     }
+    // Multi-pick: the same pick arriving twice is answered once, but a
+    // different pick from the same menu proceeds immediately — the
+    // session is never held busy while a story delivers.
+    const actionKey = session.id + ':story:' + (index + 1);
+    if (inFlight.has(actionKey)) return true;
+    inFlight.add(actionKey);
     try {
       await deliverStory(c, session, post);
       return true;
@@ -404,6 +390,8 @@ export default {
       console.error('[WALKATHA] Story:', error?.stack || error);
       await say(c, '❌ *Wal Katha Error*\n' + clean(error?.message || 'Unknown error', 220));
       return true;
+    } finally {
+      inFlight.delete(actionKey);
     }
   }
 };
