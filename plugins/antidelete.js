@@ -23,6 +23,12 @@ const clean = (value, max = 300) => String(value ?? '')
   .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
   .replace(/\s+/g, ' ').trim().slice(0, max);
 
+// Wrap a value in `code` — a stray backtick inside a name is swapped for
+// a quote so it can never break the formatting. Labels are padded with
+// U+3164 fillers (not spaces) so the colons line up and the *bold*
+// markers still parse on WhatsApp.
+const code = value => '`' + String(value ?? '').replace(/[`]/g, "'") + '`';
+
 // Preserve the sender's original paragraph layout in captions.
 const cleanCaption = (value, max = 1000) => String(value ?? '')
   .replace(/\r\n?/g, '\n')
@@ -275,14 +281,13 @@ async function buildInfo(sock, item, update) {
     timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'medium'
   });
   return [
-    '🛡️ *ANTI DELETE — MESSAGE REMOVED*',
+    '╭━━━〔 🛡️ *ANTI DELETE* 〕━━━╮',
     '',
-    '👤 *Sender:* ' + (item.pushName || 'Unknown'),
-    '📱 *Number:* ' + (item.senderNumber ? '+' + item.senderNumber : 'Unavailable'),
-    item.isGroup ? '🗑️ *Deleted by:* ' + (deleterNumber ? '+' + deleterNumber : 'Unknown') : '',
-    (item.isGroup ? '👥 *Group:* ' : '💬 *Chat:* ') + clean(chatName, 120),
-    '🕒 *Received:* ' + time,
-    '✦ Zero MD',
+    '👤 *Senderㅤㅤㅤㅤ:* ' + code(item.pushName || 'Unknown'),
+    '📱 *Numberㅤㅤㅤㅤ:* ' + code(item.senderNumber ? '+' + item.senderNumber : 'Unavailable'),
+    item.isGroup ? '🗑️ *Deleted by:* ' + code(deleterNumber ? '+' + deleterNumber : 'Unknown') : '',
+    (item.isGroup ? '👥 *Groupㅤㅤㅤㅤㅤ:* ' : '💬 *Chatㅤㅤㅤㅤㅤㅤ:* ') + code(clean(chatName, 120)),
+    '🕒 *Receivedㅤㅤ:* ' + code(time),
   ].filter(Boolean).join('\n');
 }
 
@@ -323,10 +328,10 @@ async function sendDeleted(sock, update) {
 
   if (content.conversation || content.extendedTextMessage) {
     const body = content.conversation || content.extendedTextMessage?.text || '(empty text)';
-    await sendText('💬 *Content:*\n' + body);
+    await sendText('💬 *Deleted text:*\n```\n' + String(body).replace(/```/g, "'''") + '\n```');
   } else if (media && item.media) {
     const caption = cleanCaption(media.node.caption || '', 1000);
-    const textCaption = info + '\n\n' + (caption ? '📝 *Caption:* ' + caption : '');
+    const textCaption = info + '\n\n' + (caption ? '📝 *Caption:*\n' + caption : '');
     const common = { mimetype: media.node.mimetype || undefined };
     if (media.type === 'image') await sock.sendMessage(inbox, { image: item.media, caption: textCaption });
     else if (media.type === 'video') await sock.sendMessage(inbox, { video: item.media, caption: textCaption, mimetype: media.node.mimetype || 'video/mp4', gifPlayback: !!media.node.gifPlayback });
@@ -338,26 +343,26 @@ async function sendDeleted(sock, update) {
       fileName: clean(media.node.fileName || 'deleted-file', 120),
       caption: textCaption,
     });
-    if (media.type === 'audio' || media.type === 'sticker') await sendText('📎 ' + (media.type === 'audio' ? 'Deleted audio/voice note' : 'Deleted sticker') + (caption ? '\n📝 ' + caption : ''));
+    if (media.type === 'audio' || media.type === 'sticker') await sendText('📎 *' + (media.type === 'audio' ? 'Deleted audio / voice note' : 'Deleted sticker') + '*' + (caption ? '\n\n📝 *Caption:*\n' + caption : ''));
   } else if (media) {
     const caption = cleanCaption(media.node.caption || '', 1000);
-    await sendText('⚠️ *' + media.type.toUpperCase() + ' deleted, but media could not be cached.*\n' +
-      (caption ? '📝 *Caption:* ' + caption + '\n' : '') +
-      (item.mediaError ? 'Reason: ' + item.mediaError : 'Media data unavailable.'));
+    await sendText('⚠️ *' + media.type.toUpperCase() + ' deleted — media could not be cached.*\n' +
+      (caption ? '📝 *Caption:*\n' + caption + '\n' : '') +
+      '*Reason:* ' + code(item.mediaError || 'Media data unavailable.'));
   } else if (content.contactMessage) {
-    await sendText('👤 *Contact:* ' + clean(content.contactMessage.displayName || 'Unknown', 160));
+    await sendText('👤 *Deleted contact:* ' + code(clean(content.contactMessage.displayName || 'Unknown', 160)));
   } else if (content.contactsArrayMessage) {
     const contacts = content.contactsArrayMessage.contacts || [];
-    await sendText('👥 *Contacts:* ' + contacts.map(c => clean(c.displayName || c.vcard || 'Contact', 100)).join('\n'));
+    await sendText('👥 *Deleted contacts:*\n' + contacts.map(c => '• ' + code(clean(c.displayName || c.vcard || 'Contact', 100))).join('\n'));
   } else if (content.locationMessage || content.liveLocationMessage) {
     const loc = content.locationMessage || content.liveLocationMessage;
-    await sendText('📍 *Location:* ' + loc.degreesLatitude + ', ' + loc.degreesLongitude +
+    await sendText('📍 *Deleted location:*\n' + code(loc.degreesLatitude + ', ' + loc.degreesLongitude) +
       '\nhttps://maps.google.com/?q=' + loc.degreesLatitude + ',' + loc.degreesLongitude);
   } else if (content.pollCreationMessage || content.pollCreationMessageV3) {
     const poll = content.pollCreationMessage || content.pollCreationMessageV3;
-    await sendText('📊 *Poll:* ' + clean(poll.name || 'Poll', 500));
+    await sendText('📊 *Deleted poll:*\n' + clean(poll.name || 'Poll', 500));
   } else {
-    await sendText('📦 *Deleted message type:* ' + clean(Object.keys(content)[0] || 'unknown', 100));
+    await sendText('📦 *Deleted message type:* ' + code(clean(Object.keys(content)[0] || 'unknown', 100)));
   }
 }
 
